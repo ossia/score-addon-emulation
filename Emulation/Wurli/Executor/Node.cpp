@@ -22,7 +22,7 @@ void Node::reportError() noexcept
       : m_controlError ? m_controlError : m_midiError, std::memory_order_release);
 }
 void Node::silence() noexcept { if(m_engine) m_engine->panic(); reportError(); }
-void Node::all_notes_off() noexcept { silence(); m_tick = -1; }
+void Node::all_notes_off() noexcept { silence(); m_tick = -1; m_wasPaused = true; }
 void Node::update(Settings settings) noexcept
 {
   if(auto e = validate(settings)) { m_controlError = e; reportError(); return; }
@@ -99,7 +99,11 @@ void Node::run(const ossia::token_request& tk, ossia::exec_state_facade estate) 
   const bool paused = !tk.forward() || timing.length == 0;
   if(paused && m_pausedConsumed) return;
   if(tk.start_discontinuous && begin == timing.start_sample) silence();
-  if(paused) { m_pausedConsumed = true; silence(); }
+  // Stop voices when playback halts, not on every callback while it stays
+  // halted: cleanup MIDI received meanwhile, such as a pedal, must persist.
+  if(paused && !m_wasPaused) silence();
+  m_wasPaused = paused;
+  if(paused) m_pausedConsumed = true;
   std::size_t count{};
   const auto append = [&](Event event) {
     if(event.time < m_eventsBefore || (paused ? event.time > begin : event.time >= end)) return true;

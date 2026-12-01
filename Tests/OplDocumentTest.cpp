@@ -912,3 +912,48 @@ TEST_CASE("OPL allocation automation switches before same-time MIDI without losi
     }
   });
 }
+
+TEST_CASE("OPL operator automation at small host blocks never silences later notes",
+          "[emulation][opl][execution][realtime]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx); REQUIRE(doc);
+    auto& plug = doc->context().plugin<Execution::DocumentPlugin>();
+    plug.reload(true, score::test::base_interval(*doc)); drain(plug);
+    auto& state = *plug.context().execState;
+    Executor::Node node{state};
+    auto bank = std::make_shared<const Bank>(factoryBank());
+    auto engine = std::make_shared<Engine>(state.sampleRate, Settings{}, *bank);
+    node.install(engine, bank, Settings{}, Address{false, 0, 0, 6});
+    constexpr int frames = 64;
+    ossia::token_request token;
+    token.date = ossia::time_value{int64_t(frames * ossia::flicks_per_second<double> / state.sampleRate)};
+    token.length_sample = frames;
+    const auto tick = [&] {
+      state.samples_since_start += frames;
+      ossia::set_thread_pinned(ossia::thread_type::Audio, 0);
+      node.run(token, ossia::exec_state_facade{&state});
+      ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+      node.midi->data.messages.clear();
+      for(auto* control : node.controls) control->data.get_data().clear();
+    };
+    node.midi->data.messages.push_back(libremidi::from_midi1::note_on(0, 60, 110));
+    // One automated operator control, one new value per 64-frame callback.
+    for(int i = 0; i < 1500; ++i)
+    {
+      node.controls[operatorControl(1, Level)]->data.write_value(i % 2 ? 10 : 20, 0);
+      tick();
+      REQUIRE_FALSE(node.error());
+    }
+    node.midi->data.messages.push_back(libremidi::from_midi1::note_on(0, 67, 110));
+    double peak{};
+    for(int i = 0; i < 64; ++i)
+    {
+      tick();
+      for(int s = 0; s < frames; ++s)
+        peak = std::max(peak, std::abs(node.audio->data.channel(0)[s]));
+    }
+    CHECK_FALSE(node.error());
+    CHECK(peak > .001);
+  });
+}

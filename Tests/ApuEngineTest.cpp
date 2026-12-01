@@ -446,3 +446,29 @@ TEST_CASE("APU allocation changes keep channel bend and sustain but discard old 
     send(played,{0x80,64,0});send(played,{0x80,60,0});CHECK(played.activeVoices()==0);
   }
 }
+
+TEST_CASE("APU ignores channel housekeeping outside its routes without diagnostics", "[emulation][apu][routing]") {
+  for(auto model:models) for(auto routing:{RoutingMode::Instrument,RoutingMode::NativeMidi}) {
+    CAPTURE(int(model),int(routing));
+    Settings s;s.model=model;s.clock=defaultClock(model);s.routing=routing;
+    Engine e;REQUIRE(e.prepare(48000,s));
+    const int first=routing==RoutingMode::Instrument?1:(int(model)<2?5:4);
+    for(int ch=first;ch<16;++ch) {
+      CAPTURE(ch);
+      for(auto message:{std::array<uint8_t,3>{uint8_t(0xb0+ch),7,100},std::array<uint8_t,3>{uint8_t(0xb0+ch),64,127},
+                        std::array<uint8_t,3>{uint8_t(0xb0+ch),123,0},std::array<uint8_t,3>{uint8_t(0xe0+ch),0,80},
+                        std::array<uint8_t,3>{uint8_t(0x80+ch),60,0},std::array<uint8_t,3>{uint8_t(0x90+ch),60,0}}) {
+        e.midi(message);CHECK(e.midiError()==nullptr);
+      }
+      e.midi(std::array<uint8_t,2>{uint8_t(0xc0+ch),5});CHECK(e.midiError()==nullptr);
+      // An unrouted note-on is reported with the same text on every channel.
+      e.midi(std::array<uint8_t,3>{uint8_t(0x90+ch),60,100});
+      REQUIRE(e.midiError()!=nullptr);
+      e.midi(std::array<uint8_t,3>{uint8_t(0x90+first),60,100});
+      const auto* reference=e.midiError();
+      e.midi(std::array<uint8_t,3>{uint8_t(0x90+ch),60,100});
+      CHECK(e.midiError()==reference);
+      CHECK(e.activeVoices()==0);
+    }
+  }
+}

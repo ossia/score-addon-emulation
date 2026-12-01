@@ -305,10 +305,15 @@ void Engine::midi(std::span<const uint8_t> bytes) noexcept {
   const int status=bytes[0],kind=status&0xf0,ch=status&15;
   if(status==0xff) { panic(); return; }
   if(status<0x80||status>=0xf0) { p.midiFailure="APU accepts channel MIDI, not SysEx or system messages."; return; }
-  if(ch>=int(p.held.size())) { p.midiFailure="APU MIDI channel allocation uses channels 1-5 (NES) or 1-4 (Game Boy); Mono uses channel 1."; return; }
   const int length=(kind==0xc0||kind==0xd0)?2:3;
   if(int(bytes.size())<length||bytes[1]>127||(length==3&&bytes[2]>127)) { p.midiFailure="Malformed APU MIDI message."; return; }
   const int a=bytes[1],b=length==3?bytes[2]:0;
+  static constexpr const char* unrouted="APU Mono accepts channel 1; MIDI channel allocation addresses the model's physical roles.";
+  if(ch>=int(p.held.size())) {
+    // No routing mode ever plays these channels: they owe no note-offs and
+    // keep no controller state.
+    p.midiFailure=kind==0x90&&b?unrouted:nullptr; return;
+  }
   const bool noteOff=kind==0x80||(kind==0x90&&!b);
   const bool owed=noteOff&&p.held[ch][a];
   if(owed)--p.held[ch][a];
@@ -316,11 +321,11 @@ void Engine::midi(std::span<const uint8_t> bytes) noexcept {
   const int role=instrument?int(p.state.sound):ch;
   if((instrument&&ch!=0)||role>=(nes(p.state.model)?5:4)) {
     // Cleanup from a former native route must drain its debt even when that
-    // input channel is no longer a musical route.
+    // input channel is no longer a musical route. Only a dropped note is
+    // worth reporting.
     if(kind==0xb0)p.controller(-1,ch,a,b);
     else if(kind==0xe0)p.channels[ch].bend=(a|(b<<7))-8192;
-    if(owed||kind==0xb0||kind==0xe0)p.midiFailure=nullptr;
-    else p.midiFailure="APU Mono accepts channel 1; MIDI channel allocation addresses the model's physical roles.";
+    p.midiFailure=kind==0x90&&b?unrouted:nullptr;
     return;
   }
   p.midiFailure=nullptr;

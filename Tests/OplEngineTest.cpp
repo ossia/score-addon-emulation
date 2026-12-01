@@ -821,3 +821,19 @@ TEST_CASE("OPL repeated stops at small host blocks keep later notes audible",
   render(engine, after, 0, after.left.size(), 64);
   CHECK(rms(after, 4800, 24000) > 1e-4);
 }
+
+TEST_CASE("OPL engine validation accepts exactly the chip counts a process can configure",
+          "[emulation][opl]")
+{
+  Settings settings;
+  settings.chips = 16;
+  settings.fourOpChannels = 96;
+  CHECK(settingsError(settings) == nullptr);
+  settings.fourOpChannels = 0;
+  for(const int chips : {0, 17, 100})
+  {
+    CAPTURE(chips);
+    settings.chips = chips;
+    CHECK(settingsError(settings) != nullptr);
+  }
+}

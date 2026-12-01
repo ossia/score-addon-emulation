@@ -222,8 +222,8 @@ const char* settingsError(const Settings& settings) noexcept
 {
   if(settings.model != Model::Opl2 && settings.model != Model::Opl3)
     return "Unknown OPL model";
-  if(settings.chips < 1 || settings.chips > 100)
-    return "OPL chip count must be in [1, 100]";
+  if(settings.chips < 1 || settings.chips > maxChips)
+    return "OPL chip count must be in [1, 16]";
   if(settings.fourOpChannels < 0 || settings.fourOpChannels > settings.chips * 6
      || (settings.model == Model::Opl2 && settings.fourOpChannels != 0))
     return "Four-operator channel count must be zero for OPL2, or in [0, 6 * chips] for OPL3";

@@ -87,7 +87,7 @@ Options parse(int argc, char** argv)
       else if(value == "opl3") options.settings.model = Model::Opl3;
       else throw std::runtime_error{"--model must be opl2 or opl3"};
     }
-    else if(key == "--chips") options.settings.chips = integer(value, 1, 100, "chips");
+    else if(key == "--chips") options.settings.chips = integer(value, 1, maxChips, "chips");
     else if(key == "--four-ops") options.settings.fourOpChannels = integer(value, 0, 600, "four-ops");
     else if(key == "--msb") options.address.msb = std::uint8_t(integer(value, 0, 127, "MSB"));
     else if(key == "--lsb") options.address.lsb = std::uint8_t(integer(value, 0, 255, "LSB"));

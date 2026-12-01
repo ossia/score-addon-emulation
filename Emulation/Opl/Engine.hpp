@@ -12,6 +12,10 @@
 namespace Emulation::Opl
 {
 enum class Model : int { Opl2 = 0, Opl3 = 1 };
+// One limit for the engine, the process controls and the executor's packed
+// configuration request.
+constexpr int maxChips = 16;
+constexpr int maxFourOpChannels = 6 * maxChips;
 
 struct Settings
 {

@@ -102,7 +102,7 @@ std::vector<Process::ControlInlet*> makeControls(QObject* parent)
   v[ChipModel] = new Process::ComboBox{
       {{QStringLiteral("OPL2"), 0}, {QStringLiteral("OPL3"), 1}}, 1,
       QStringLiteral("OPL chip model"), id(ChipModel), parent};
-  integer(Chips, 1, 16, 1, QStringLiteral("OPL chip count"));
+  integer(Chips, 1, maxChips, 1, QStringLiteral("OPL chip count"));
   integer(FourOps, 0, 6, 0, QStringLiteral("OPL four-op channels"));
   toggle(DeepVibrato, QStringLiteral("Deep vibrato"));
   toggle(DeepTremolo, QStringLiteral("Deep tremolo"));

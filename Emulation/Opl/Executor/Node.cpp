@@ -118,6 +118,8 @@ void Node::configure(Settings next) noexcept
 }
 void Node::requestConfiguration() noexcept
 {
+  static_assert(maxChips <= 255 && maxFourOpChannels <= 1023,
+      "The chip and four-op counts must fit their packed fields");
   const uint64_t packed = uint64_t(m_settings.model == Model::Opl3)
       | (uint64_t(m_settings.chips) << 1)
       | (uint64_t(m_settings.fourOpChannels) << 9)
@@ -171,13 +173,13 @@ void Node::applyControl(int c, const ossia::value& value) noexcept
     }
     case Chips:
     {
-      const int chips = std::clamp(v, 1, 16);
+      const int chips = std::clamp(v, 1, maxChips);
       if(chips != m_settings.chips) { auto next = m_settings; next.chips = chips; configure(next); }
       return;
     }
     case FourOps:
     {
-      const int channels = std::clamp(v, 0, 96);
+      const int channels = std::clamp(v, 0, maxFourOpChannels);
       if(channels != m_settings.fourOpChannels) { auto next = m_settings; next.fourOpChannels = channels; configure(next); }
       return;
     }

@@ -179,8 +179,6 @@ void ProcessModel::loadPreset(const Process::Preset& preset)
     const Settings next{static_cast<Model>(number(ChipModel)), number(Chips), number(FourOps),
         bool(number(DeepVibrato)), bool(number(DeepTremolo)), bool(number(SoftPan))};
     if(const auto* error = settingsError(next)) throw std::runtime_error(error);
-    if(next.chips > 16 || next.fourOpChannels > 96)
-      throw std::runtime_error("OPL process allocation exceeds 16 chips / 96 four-op channels.");
     if(number(BankMSB) < 0 || number(BankMSB) > 127
        || number(BankLSB) < 0 || number(BankLSB) > 255
        || number(ProgramNumber) < 0 || number(ProgramNumber) > 127)

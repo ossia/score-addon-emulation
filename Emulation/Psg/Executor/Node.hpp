@@ -45,6 +45,7 @@ private:
   std::array<Event, 8192> m_events{};
   int64_t m_tick{-1}, m_consumedUntil{}, m_eventsBefore{};
   bool m_pausedConsumed{};
+  bool m_wasPaused{};
   const ossia::execution_state& m_state;
   std::atomic<const char*> m_error{};
   std::atomic<const char*> m_midiError{};

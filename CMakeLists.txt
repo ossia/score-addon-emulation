@@ -129,7 +129,8 @@ if(EMULATION_BUILD_TESTS)
     score_add_test(Emulation_ChipQualificationTest
       SOURCES Tests/ChipQualificationTest.cpp APP
       PLUGINS score_plugin_engine score_plugin_scenario score_lib_process
-      LIBS score_emulation_opl score_emulation_psg score_emulation_sid score_emulation_wurli score_addon_emulation)
+      LIBS score_emulation_opl score_emulation_psg score_emulation_sid score_emulation_wurli
+           score_emulation_wavetable score_emulation_apu score_addon_emulation)
     target_include_directories(Emulation_ChipQualificationTest PRIVATE
       "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}"
       "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")

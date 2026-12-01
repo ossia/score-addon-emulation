@@ -7,6 +7,8 @@
 #include <Emulation/La/Executor/Node.hpp>
 #endif
 #include <Emulation/Wurli/Executor/Node.hpp>
+#include <Emulation/Apu/Executor/Node.hpp>
+#include <Emulation/Wavetable/Executor/Node.hpp>
 #include <Process/ExecutionTransaction.hpp>
 #include <Execution/DocumentPlugin.hpp>
 #include <ossia/dataflow/data_copy.hpp>
@@ -123,6 +125,45 @@ void eachChip(ossia::execution_state& state, Function function)
       node->install(engine, published, settings, {false, 0, 0, 6});
       return node;
     }, Emulation::Opl::Volume);
+  }
+}
+// Every instrument that shares the paused-token transport contract.
+template<typename Function>
+void eachInstrument(ossia::execution_state& state, Function function)
+{
+  eachChip(state, [&](auto makeNode, int) { function(makeNode); });
+  for(auto model : {Emulation::Apu::Model::NesNtsc, Emulation::Apu::Model::Dmg})
+  {
+    INFO("APU model " << int(model));
+    Emulation::Apu::Settings settings; settings.model = model;
+    settings.clock = Emulation::Apu::defaultClock(model);
+    function([&] {
+      auto node = std::make_shared<Emulation::Apu::Executor::Node>(state, settings);
+      auto engine = std::make_shared<Emulation::Apu::Engine>();
+      REQUIRE(engine->prepare(state.sampleRate, settings));
+      node->install(engine, settings.model, settings.clock);
+      return node;
+    });
+  }
+  for(auto model : {Emulation::Wavetable::Model::Scc, Emulation::Wavetable::Model::HuC6280})
+  {
+    INFO("Wavetable model " << int(model));
+    Emulation::Wavetable::Settings settings; settings.model = model;
+    function([&] {
+      auto node = std::make_shared<Emulation::Wavetable::Executor::Node>(state, settings);
+      auto engine = std::make_shared<Emulation::Wavetable::Engine>(state.sampleRate, settings);
+      node->install(engine, settings.model, settings.clock);
+      return node;
+    });
+  }
+  {
+    INFO("Wurlitzer");
+    function([&] {
+      auto node = std::make_shared<Emulation::Wurli::Executor::Node>(state);
+      auto engine = std::make_shared<Emulation::Wurli::Engine>(state.sampleRate);
+      node->install(engine);
+      return node;
+    });
   }
 }
 template<typename Function>
@@ -434,5 +475,45 @@ TEST_CASE("Chip short loop slices retain full host output and earlier samples", 
       checkSlices(node, false);
     }
 #endif
+  });
+}
+
+TEST_CASE("Chip paused ticks stop voices once and keep MIDI state received while paused",
+          "[emulation][qualification][transport]")
+{
+  withState([](ossia::execution_state& state) {
+    eachInstrument(state, [&](auto makeNode) {
+      // Identical twins, except that only one receives a pedal during the pause.
+      auto held = makeNode(), reference = makeNode();
+      REQUIRE(held->ready()); REQUIRE(reference->ready());
+      const auto playing = window(state, 0, state.bufferSize), paused = window(state, 0, 0);
+      const auto tick = [&](const ossia::token_request& token) {
+        state.samples_since_start += state.bufferSize;
+        for(auto* node : {held.get(), reference.get()})
+        { run(*node, state, token); clearInputs(*node); }
+      };
+      for(auto* node : {held.get(), reference.get()})
+        message(*node, libremidi::from_midi1::note_on(0, 60, 110));
+      for(int i = 0; i < 4; ++i) tick(playing);
+      // A zero-speed interval keeps delivering empty tokens on every callback.
+      tick(paused);
+      message(*held, libremidi::from_midi1::control_change(0, 64, 127));
+      tick(paused);
+      for(int i = 0; i < 8; ++i) tick(paused);
+      for(auto* node : {held.get(), reference.get()})
+      {
+        message(*node, libremidi::from_midi1::note_on(0, 67, 110));
+        message(*node, libremidi::from_midi1::note_off(0, 67, 0), 1);
+      }
+      // One second: every unheld release tail has decayed by then.
+      for(int i = 0, n = int(state.sampleRate) / state.bufferSize; i < n; ++i) tick(playing);
+      // The pedal pressed during the pause still holds the released note.
+      double difference{};
+      const auto& a = held->audio->data.channel(0);
+      const auto& b = reference->audio->data.channel(0);
+      for(int i = 0; i < state.bufferSize; ++i) difference = std::max(difference, std::abs(a[i] - b[i]));
+      CHECK(difference > .0001);
+      held->all_notes_off(); reference->all_notes_off();
+    });
   });
 }

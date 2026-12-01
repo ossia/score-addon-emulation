@@ -444,19 +444,26 @@ TEST_CASE("OPL panic and blank edits silence zero-release voices and allow retri
   }
 }
 
-TEST_CASE("OPL register burst overflow fails closed without corrupting the emulator", "[emulation][opl]")
+TEST_CASE("OPL register burst overflow keeps the held note at its final level", "[emulation][opl]")
 {
-  Engine engine{48000., {}, factoryBank()};
-  Audio audio(1024);
-  send(engine, {0xC0, 6});
-  send(engine, {0x90, 69, 100});
-  render(engine, audio, 0, 1024);
-  const std::array<std::uint8_t, 3> volume{0xB0, 7, 100};
-  for(int i = 0; i < 8192; ++i) engine.midi(volume);
-  REQUIRE(engine.lastError() != nullptr);
-  engine.render(audio.left.data(), audio.right.data(), 1024);
-  REQUIRE(std::all_of(audio.left.begin(), audio.left.end(), [](double sample) { return sample == 0.; }));
-  REQUIRE(std::all_of(audio.right.begin(), audio.right.end(), [](double sample) { return sample == 0.; }));
+  Engine engine{48000., {}, factoryBank()}, reference{48000., {}, factoryBank()};
+  Audio audio(12000), expected(12000);
+  for(auto* e : {&engine, &reference})
+  {
+    send(*e, {0xC0, 6});
+    send(*e, {0x90, 69, 100});
+  }
+  render(engine, audio, 0, 2400);
+  render(reference, expected, 0, 2400);
+  // Alternating levels make every write distinct, far beyond the FIFO.
+  for(int i = 0; i < 8192; ++i)
+    send(engine, {0xB0, 7, std::uint8_t(i % 2 ? 100 : 40)});
+  send(reference, {0xB0, 7, 100});
+  render(engine, audio, 2400, 12000);
+  render(reference, expected, 2400, 12000);
+  const auto level = rms(expected, 4800, 12000);
+  REQUIRE(level > 1e-4);
+  CHECK(std::abs(rms(audio, 4800, 12000) - level) < level * .05);
 }
 
 TEST_CASE("OPL hardware rhythm requires prepared percussion topology", "[emulation][opl]")
@@ -751,4 +758,66 @@ TEST_CASE("OPL system reset retires fallback ownership and pedals without forget
     p.send({0x80, 64, 0});
     CHECK(p.events.empty());
   }
+}
+
+TEST_CASE("OPL register floods coalesce and recover instead of silencing the engine",
+          "[emulation][opl][realtime]")
+{
+  for(const auto model : {Model::Opl2, Model::Opl3})
+  {
+    CAPTURE(int(model));
+    Settings settings;
+    settings.model = model;
+    Engine flooded{48000, settings, factoryBank()}, fresh{48000, settings, factoryBank()};
+    send(flooded, {0xC0, 6});
+    send(fresh, {0xC0, 6});
+    // Thousands of distinct key-on/key-off writes within one host block exceed
+    // ymfm's 2048-entry register FIFO many times over.
+    for(int i = 0; i < 4000; ++i)
+    {
+      const auto key = std::uint8_t(36 + i % 48);
+      send(flooded, {0x90, key, std::uint8_t(1 + i % 127)});
+      send(flooded, {0x80, key, 0});
+    }
+    Audio drained(48000);
+    render(flooded, drained, 0, drained.left.size(), 64);
+    REQUIRE(rms(drained, 38400, 48000) < 1e-6);
+
+    Audio a(24000), b(24000);
+    send(flooded, {0x90, 69, 100});
+    send(fresh, {0x90, 69, 100});
+    render(flooded, a, 0, a.left.size(), 64);
+    render(fresh, b, 0, b.left.size(), 64);
+    const auto reference = rms(b, 4800, 24000);
+    REQUIRE(reference > 1e-4);
+    CHECK(rms(a, 4800, 24000) > reference * .8);
+    CHECK(rms(a, 4800, 24000) < reference * 1.25);
+    CHECK(std::abs(frequency(a, 4800, 24000, 48000) - 440.) < 3.);
+  }
+}
+
+TEST_CASE("OPL repeated stops at small host blocks keep later notes audible",
+          "[emulation][opl][realtime]")
+{
+  Engine engine{48000, Settings{}, factoryBank()};
+  send(engine, {0xC0, 6});
+  ADL_Instrument instrument{};
+  const Address address{false, 0, 0, 6};
+  REQUIRE(engine.getInstrument(address, instrument));
+  Audio audio(64);
+  send(engine, {0x90, 60, 100});
+  // A 64-frame block drains about 66 native register writes; every stop
+  // requests more than that per chip.
+  for(int tick = 0; tick < 2000; ++tick)
+  {
+    instrument.operators[0].ksl_l_40 = std::uint8_t(tick % 2 ? 0x10 : 0x08);
+    engine.setInstrument(address, instrument);
+    REQUIRE(engine.lastError() == nullptr);
+    if(tick % 3 == 0) engine.panic();
+    render(engine, audio, 0, 64, 64);
+  }
+  Audio after(24000);
+  send(engine, {0x90, 69, 100});
+  render(engine, after, 0, after.left.size(), 64);
+  CHECK(rms(after, 4800, 24000) > 1e-4);
 }

@@ -24,11 +24,18 @@ constexpr std::size_t maxBankBytes = 64 * 1024 * 1024;
 
 // Count the pinned ymfm FIFO exactly at the native-clock boundary, while
 // retaining its register pacing and the dependency's existing resampler.
+//
+// ymfm applies one queued write per native sample and asserts when its fixed
+// 2048-entry FIFO is exceeded. Writes that would not change the value the chip
+// holds once the FIFO drains are dropped, which makes repeated stops free.
+// When distinct writes still outrun the FIFO, later writes collapse to the
+// last value of each register and are queued as soon as they all fit, with
+// key-on registers last so that a note never starts on a stale patch.
 class GuardedChip final : public OPLChipBaseT<GuardedChip>
 {
 public:
-  GuardedChip(const AdlMIDI_SPtr<OPLChipBase>& chip, uint32_t rate, bool& overflow)
-      : m_chip{chip}, m_overflow{overflow}
+  GuardedChip(const AdlMIDI_SPtr<OPLChipBase>& chip, uint32_t rate)
+      : m_chip{chip}
   {
     // Preparation writes must finish before the first live note. The private
     // queue has no size accessor; its fixed capacity bounds this setup drain.
@@ -42,13 +49,24 @@ public:
   {
     OPLChipBaseT::reset();
     m_chip->reset();
+    m_known.fill(false);
+    m_dirty.fill(false);
+    m_dirtyCount = 0;
   }
   void writeReg(uint16_t address, uint8_t data) override
   {
-    if(m_overflow) return;
-    if(m_pending == queueCapacity) { m_overflow = true; return; }
-    m_chip->writeReg(address, data);
-    ++m_pending;
+    const unsigned reg = address & (registerCount - 1);
+    if(m_dirtyCount || m_pending == queueCapacity)
+    {
+      m_latest[reg] = data;
+      if(!m_dirty[reg])
+      {
+        m_dirty[reg] = true;
+        m_dirtyList[m_dirtyCount++] = uint16_t(reg);
+      }
+      return;
+    }
+    enqueue(reg, data);
   }
   void writePan(uint16_t address, uint8_t data) override { m_chip->writePan(address, data); }
   void nativePreGenerate() override {}
@@ -57,15 +75,53 @@ public:
   {
     m_chip->nativeGenerate(frame);
     if(m_pending) --m_pending;
+    if(m_dirtyCount && m_pending + m_dirtyCount <= queueCapacity) flush();
   }
   const char* emulatorName() override { return m_chip->emulatorName(); }
   ChipType chipType() override { return m_chip->chipType(); }
   bool hasFullPanning() override { return m_chip->hasFullPanning(); }
 private:
   static constexpr unsigned queueCapacity = 2048;
+  // ymfm decodes the port pair from bits 8-9 and the register from bits 0-7.
+  static constexpr unsigned registerCount = 0x400;
+
+  // Timer, IRQ and test registers act on every write, not only on changes.
+  static bool hasWriteSideEffect(unsigned reg) noexcept { return (reg & 0xff) < 0x08; }
+  static bool startsNotes(unsigned reg) noexcept
+  {
+    const auto r = reg & 0xff;
+    return (r >= 0xb0 && r <= 0xb8) || r == 0xbd;
+  }
+
+  void enqueue(unsigned reg, uint8_t data) noexcept
+  {
+    if(m_known[reg] && m_queued[reg] == data && !hasWriteSideEffect(reg)) return;
+    m_chip->writeReg(uint16_t(reg), data);
+    m_queued[reg] = data;
+    m_known[reg] = true;
+    ++m_pending;
+  }
+
+  void flush() noexcept
+  {
+    for(bool keys : {false, true})
+      for(unsigned i = 0; i < m_dirtyCount; ++i)
+        if(const unsigned reg = m_dirtyList[i]; startsNotes(reg) == keys)
+        {
+          m_dirty[reg] = false;
+          enqueue(reg, m_latest[reg]);
+        }
+    m_dirtyCount = 0;
+  }
+
   AdlMIDI_SPtr<OPLChipBase> m_chip;
-  bool& m_overflow;
   unsigned m_pending{};
+  unsigned m_dirtyCount{};
+  std::array<uint8_t, registerCount> m_queued{};
+  std::array<uint8_t, registerCount> m_latest{};
+  std::array<bool, registerCount> m_known{};
+  std::array<bool, registerCount> m_dirty{};
+  std::array<uint16_t, registerCount> m_dirtyList{};
 };
 using WoplPtr = std::unique_ptr<WOPLFile, decltype(&WOPL_Free)>;
 
@@ -418,7 +474,6 @@ struct Engine::Impl
       if(instrument.operators[op].waveform_E0 > 3) opl3Waveforms += delta;
   }
   bool rhythmMode{};
-  bool registerOverflow{};
   const char* error{};
 };
 
@@ -470,7 +525,7 @@ Engine::Engine(double sampleRate, const Settings& settings, const Bank& bank)
   for(unsigned i = 0; i < synth.m_numChips; ++i)
   {
     auto& chip = synth.m_chips[i];
-    chip.reset(new GuardedChip{chip, static_cast<uint32_t>(sampleRate), m_impl->registerOverflow});
+    chip.reset(new GuardedChip{chip, static_cast<uint32_t>(sampleRate)});
   }
 }
 
@@ -494,7 +549,6 @@ void Engine::midi(std::span<const std::uint8_t> message) noexcept
 {
   auto& impl = *m_impl;
   impl.error = nullptr;
-  if(impl.registerOverflow) return;
   if(message.empty())
   {
     impl.error = "Empty MIDI message";
@@ -556,12 +610,6 @@ void Engine::render(double* left, double* right, std::size_t frames) noexcept
     m_impl->error = "OPL render requires two distinct non-null planar buffers";
     return;
   }
-  if(m_impl->registerOverflow)
-  {
-    std::fill_n(left, frames, 0.);
-    std::fill_n(right, frames, 0.);
-    return;
-  }
   constexpr ADLMIDI_AudioFormat format{ADLMIDI_SampleType_F64, sizeof(double), sizeof(double)};
   while(frames)
   {
@@ -570,7 +618,7 @@ void Engine::render(double* left, double* right, std::size_t frames) noexcept
     const auto count = std::min<std::size_t>(frames, 64);
     const auto generated = adl_generateFormat(m_impl->player.get(), int(count * 2),
         reinterpret_cast<ADL_UInt8*>(left), reinterpret_cast<ADL_UInt8*>(right), &format);
-    if(generated != int(count * 2) || m_impl->registerOverflow)
+    if(generated != int(count * 2))
     {
       std::fill_n(left, frames, 0.);
       std::fill_n(right, frames, 0.);
@@ -588,7 +636,6 @@ void Engine::render(double* left, double* right, std::size_t frames) noexcept
 void Engine::panic() noexcept
 {
   m_impl->error = nullptr;
-  if(m_impl->registerOverflow) return;
   auto* player = m_impl->player.get();
   adl_panic(player);
   auto& synth = *static_cast<MIDIplay*>(player->adl_midiPlayer)->m_synth;
@@ -665,8 +712,6 @@ void Engine::setDepths(bool vibrato, bool tremolo) noexcept
 
 const char* Engine::lastError() const noexcept
 {
-  return m_impl->registerOverflow
-      ? "ymfm register queue overflow: execution silenced; recreate the OPL engine."
-      : m_impl->error;
+  return m_impl->error;
 }
 }

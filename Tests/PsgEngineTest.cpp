@@ -3,6 +3,7 @@
 #include <Emulation/Psg/Parameters.hpp>
 #include <Emulation/Volume.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include "KeyboardSmash.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -35,9 +36,9 @@ TEST_CASE("PSG coalesces retriggers and never revives stolen poly notes", "[emul
     Engine e{48000, modelSettings(model)};
     send(e, {0x90, 60, 127}); send(e, {0x90, 60, 100}); send(e, {0x90, 60, 90});
     REQUIRE(e.activeVoices() == 1);
-    send(e, {0x80, 60, 0}); send(e, {0x80, 60, 0});
-    CHECK(e.activeVoices() == 1);
-    send(e, {0x90, 62, 127}); send(e, {0x90, 64, 127});
+    send(e, {0x80, 60, 0}); CHECK(e.activeVoices() == 0);
+    send(e, {0x80, 60, 0}); CHECK(e.activeVoices() == 0);
+    send(e, {0x90, 60, 127}); send(e, {0x90, 62, 127}); send(e, {0x90, 64, 127});
     REQUIRE(e.activeVoices() == 3);
     send(e, {0x90, 65, 127}); REQUIRE(e.voiceNote(0) == 65);
     send(e, {0x80, 60, 0}); CHECK(e.activeVoices() == 3);
@@ -197,7 +198,7 @@ TEST_CASE("PSG MIDI pitch uses the native AY and Sega clock dividers", "[emulati
   }
 }
 
-TEST_CASE("PSG sustain retriggers and channel resets keep FIFO lifetimes isolated", "[emulation][psg][qualification]")
+TEST_CASE("PSG sustain retriggers and channel resets keep MIDI channels isolated", "[emulation][psg][qualification]")
 {
   for(auto model : {Model::Ay8910, Model::Ym2149, Model::SegaYm7101})
   {
@@ -282,19 +283,58 @@ TEST_CASE("PSG mono lines restore held notes with their channel and velocity", "
     }
 }
 
-TEST_CASE("PSG allocation changes retain controllers and old note-off debt", "[emulation][psg][allocation]")
+TEST_CASE("PSG allocation changes retain controllers and leave no note-off owed", "[emulation][psg][allocation]")
 {
   Settings s; Engine e{48000, s};
   send(e, {0xe0, 127, 127}); send(e, {0xb0, 7, 65}); send(e, {0x90, 60, 127});
   const int period = e.registerValue(0), level = e.registerValue(8);
   s.assignment = Assignment::Fixed; REQUIRE(e.configure(s));
   CHECK(e.activeVoices() == 0);
-  send(e, {0x90, 60, 127}); send(e, {0x80, 60, 0});
+  send(e, {0x90, 60, 127});
   CHECK(e.activeVoices() == 1); CHECK(e.voiceNote(0) == 60);
   CHECK(e.registerValue(0) == period); CHECK(e.registerValue(8) == level);
   send(e, {0x80, 60, 0}); CHECK(e.activeVoices() == 0);
   send(e, {0x90, 64, 127}); send(e, {0xb0, 120, 0});
-  send(e, {0x90, 64, 127}); send(e, {0x80, 64, 0});
-  CHECK(e.activeVoices() == 1);
+  send(e, {0x90, 64, 127}); CHECK(e.activeVoices() == 1);
   send(e, {0x80, 64, 0}); CHECK(e.activeVoices() == 0);
+}
+
+TEST_CASE("PSG note-off ends its key whatever note-ons preceded it", "[emulation][psg][allocation]")
+{
+  for(auto model : {Model::Ay8910, Model::Ym2149, Model::SegaYm7101})
+    for(auto mode : {Assignment::Polyphonic, Assignment::Fixed, Assignment::Mono})
+    {
+      CAPTURE(int(model), int(mode));
+      auto s = modelSettings(model); s.assignment = mode;
+      Engine e{48000, s};
+      // A key struck again from half-way sends a second note-on and one note-off.
+      send(e, {0x90, 49, 100}); send(e, {0x90, 49, 90}); send(e, {0x80, 49, 0});
+      CHECK(e.activeVoices() == 0);
+      send(e, {0x90, 49, 100}); CHECK(e.activeVoices() > 0);
+      send(e, {0x80, 49, 0}); CHECK(e.activeVoices() == 0);
+    }
+}
+
+TEST_CASE("PSG keys release normally after a keyboard smash", "[emulation][psg][allocation]")
+{
+  for(auto model : {Model::Ay8910, Model::Ym2149, Model::SegaYm7101})
+    for(auto mode : {Assignment::Polyphonic, Assignment::Mono})
+    {
+      CAPTURE(int(model), int(mode));
+      auto s = modelSettings(model); s.assignment = mode;
+      Engine e{48000, s};
+      Emulation::Test::keyboardSmash(7, 3000, 0,
+          [&](const auto& m) { e.midi(m); }, [&](std::size_t n) { render(e, n); });
+      REQUIRE(e.error() == nullptr);
+      // A key whose note-off was lost sounds until it is played again.
+      for(int n = 21; n <= 108; ++n) { send(e, {0x90, uint8_t(n), 100}); send(e, {0x80, uint8_t(n), 0}); }
+      CHECK(e.activeVoices() == 0);
+      for(int n = 21; n <= 108; ++n)
+      {
+        CAPTURE(n);
+        send(e, {0x90, uint8_t(n), 100}); render(e, 64);
+        CHECK(e.activeVoices() > 0);
+        send(e, {0x80, uint8_t(n), 0}); CHECK(e.activeVoices() == 0);
+      }
+    }
 }

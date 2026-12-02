@@ -64,8 +64,7 @@ struct VoicePolicy
     refresh(channel, emit);
   }
 
-  // Keep outstanding FIFO lifetimes; mode changes must not make an old key-up
-  // release a new retrigger. Controller state belongs to the MIDI channel.
+  // Controller state belongs to the MIDI channel and survives mode changes.
   void stop() noexcept
   {
     notes.stop();

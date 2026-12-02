@@ -6,14 +6,16 @@
 
 namespace Emulation
 {
-// MIDI has no note-instance IDs. Pair repeated notes FIFO, retaining old note-off
-// debt when routing or controllers stop their sound. One entry per channel/key
-// is sufficient for coalesced retriggers and last-note-priority mono lines.
+// MIDI 1 has no note identity, and a keyboard does not pair its messages: a key
+// struck again from half-way sends a second note-on and one note-off, and a busy
+// port may drop a note-off. A note-off therefore ends its key, whatever number of
+// note-ons preceded it, so that no lost or extra message outlives the next release.
+// One entry per channel/key serves coalesced retriggers and last-note-priority mono lines.
 struct HeldNotes
 {
   struct Key
   {
-    uint64_t order{}, outstanding{};
+    uint64_t order{};
     int velocity{};
     bool held{};
   };
@@ -27,17 +29,18 @@ struct HeldNotes
 
   bool press(int channel, int note, int velocity, bool accepted = true) noexcept
   {
-    auto& key = keys[channel][note];
-    if(key.outstanding == std::numeric_limits<uint64_t>::max()
-        || sequence == std::numeric_limits<uint64_t>::max()) return false;
-    ++key.outstanding;
-    if(accepted) { key.order = ++sequence; key.velocity = velocity; key.held = true; }
+    if(sequence == std::numeric_limits<uint64_t>::max()) return false;
+    if(accepted)
+    {
+      auto& key = keys[channel][note];
+      key.order = ++sequence; key.velocity = velocity; key.held = true;
+    }
     return true;
   }
   bool release(int channel, int note, bool pedal) noexcept
   {
     auto& key = keys[channel][note];
-    if(key.outstanding == 0 || --key.outstanding != 0 || !key.held) return false;
+    if(!key.held) return false;
     key.held = false;
     if(!pedal) key.order = 0;
     return true;

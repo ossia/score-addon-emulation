@@ -3,6 +3,7 @@
 #include <Emulation/La/VoicePolicy.hpp>
 #include <Emulation/Volume.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include "KeyboardSmash.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -362,7 +363,7 @@ TEST_CASE("LA channel lines and sustain are independently scoped", "[emulation][
   CHECK(events.back() == std::array<int, 3>{1, 64, 0});
 }
 
-TEST_CASE("LA repeat lifetimes survive mode and controller stops", "[emulation][la][allocation]")
+TEST_CASE("LA repeated keys end with one key-up across mode and controller stops", "[emulation][la][allocation]")
 {
   for(auto mode : {Allocation::Mono, Allocation::Poly, Allocation::MidiChannel})
   {
@@ -374,23 +375,24 @@ TEST_CASE("LA repeat lifetimes survive mode and controller stops", "[emulation][
     p.note(3, 60, 90, true, emit);
     REQUIRE(events.size() == 3);
     p.note(3, 60, 0, true, emit);
-    CHECK(events.size() == 3); // Old key-up cannot release the retrigger.
+    CHECK(events.size() == 4);
+    CHECK(events.back() == std::array<int, 3>{3, 60, 0});
     p.stop();
     p.mode = Allocation::MidiChannel;
     p.note(3, 60, 100, true, emit);
-    const auto afterSwitch = events.size();
-    p.note(3, 60, 0, true, emit);
-    CHECK(events.size() == afterSwitch);
     p.note(3, 60, 0, true, emit);
     CHECK(events.back() == std::array<int, 3>{3, 60, 0});
+    const auto afterRelease = events.size();
+    p.note(3, 60, 0, true, emit);
+    CHECK(events.size() == afterRelease);
     p.note(3, 60, 77, true, emit);
     p.stopChannel(3, false, emit);
     p.note(3, 60, 88, true, emit);
+    p.note(3, 60, 0, true, emit);
+    CHECK(events.back() == std::array<int, 3>{3, 60, 0});
     const auto afterStop = events.size();
     p.note(3, 60, 0, true, emit);
     CHECK(events.size() == afterStop);
-    p.note(3, 60, 0, true, emit);
-    CHECK(events.back() == std::array<int, 3>{3, 60, 0});
   }
 }
 
@@ -408,7 +410,7 @@ TEST_CASE("LA all-notes-off sustain and full MIDI key space stay bounded", "[emu
   CHECK(p.selected[0].channel == 15);
   p.pedal(15, false, emit);
   CHECK(last == std::array<int, 3>{14, 127, 64});
-  p.notes.keys[0][0].outstanding = std::numeric_limits<uint64_t>::max();
+  p.notes.sequence = std::numeric_limits<uint64_t>::max();
   p.note(0, 0, 120, true, emit); // Saturation rejects safely, without wrapping.
   CHECK(last == std::array<int, 3>{14, 127, 64});
 }
@@ -453,15 +455,14 @@ TEST_CASE("LA native queued allocation retriggers and falls back across authored
   check(0, 60, 41); check(1, 60, 41);
   send(engine, {0x90, 60, 92}); render(engine, 48000);
   check(0, 60, 92); check(1, 60, 92); // Single-assign abort must retry, not drop.
-  send(engine, {0x80, 60, 0}); render(engine, 48000);
-  check(0, 60, 92); // Old key-up cannot stop retrigger.
   send(engine, {0x91, 67, 73}); render(engine, 48000);
   check(0, -1, 0); check(1, -1, 0); check(2, 67, 73);
   send(engine, {0x81, 67, 0}); render(engine, 48000);
   check(0, 60, 92); check(1, 60, 92); check(2, -1, 0);
+  send(engine, {0x80, 60, 0}); render(engine, 48000);
+  check(0, -1, 0); check(1, -1, 0); // One key-up ends the retriggered key.
   REQUIRE(engine.control(VoiceAllocation, int(Allocation::MidiChannel)));
   send(engine, {0x90, 60, 80});
-  send(engine, {0x80, 60, 0}); // Debt from the old Mono note.
   send(engine, {0x91, 64, 88}); render(engine, 48000);
   check(0, 60, 80); check(1, 60, 80); check(2, 64, 88);
   std::array<uint8_t, 9> receive{};
@@ -485,7 +486,7 @@ TEST_CASE("LA native Poly retriggers under sustain without releasing other keys"
   send(engine, {0x80, 64, 0});
   render(engine, 48000);
   send(engine, {0x90, 60, 93});
-  send(engine, {0x80, 60, 0}); // FIFO release of the older strike.
+  send(engine, {0x80, 60, 0}); // The pedal holds the retriggered key.
   render(engine, 48000);
   std::array<uint8_t, 32> keys{}, velocities{};
   REQUIRE(engine.playingNotes(0, keys, velocities) == 2);
@@ -501,4 +502,46 @@ TEST_CASE("LA native Poly retriggers under sustain without releasing other keys"
   CHECK(keys[0] == 72); // All-sounds-off must retain channel pedal state.
   send(engine, {0xb0, 64, 0}); render(engine, 48000);
   CHECK(engine.playingNotes(0, keys, velocities) == 0);
+}
+
+TEST_CASE("LA note-off ends its key whatever note-ons preceded it", "[emulation][la][allocation]")
+{
+  for(auto mode : {Allocation::Mono, Allocation::Poly, Allocation::MidiChannel})
+  {
+    CAPTURE(int(mode));
+    VoicePolicy p;
+    p.mode = mode;
+    std::array<bool, 128> sounding{};
+    const auto emit = [&](int, int key, int velocity) { sounding[key] = velocity != 0; };
+    // A key struck again from half-way sends a second note-on and one note-off.
+    p.note(0, 49, 100, true, emit); p.note(0, 49, 90, true, emit); p.note(0, 49, 0, true, emit);
+    CHECK_FALSE(sounding[49]);
+    p.note(0, 49, 100, true, emit); CHECK(sounding[49]);
+    p.note(0, 49, 0, true, emit); CHECK_FALSE(sounding[49]);
+  }
+}
+
+TEST_CASE("LA keys release normally after a keyboard smash", "[emulation][la][allocation]")
+{
+  for(auto mode : {Allocation::Mono, Allocation::Poly, Allocation::MidiChannel})
+  {
+    CAPTURE(int(mode));
+    VoicePolicy p;
+    p.mode = mode;
+    std::array<bool, 128> sounding{};
+    const auto emit = [&](int, int key, int velocity) { sounding[key] = velocity != 0; };
+    Emulation::Test::keyboardSmash(7, 3000, 0, [&](const auto& m) {
+      if(m[0] == 0xb0) p.pedal(0, m[2] >= 64, emit);
+      else p.note(0, m[1], m[0] == 0x90 ? m[2] : 0, true, emit);
+    }, [](std::size_t) { });
+    // A key whose note-off was lost sounds until it is played again.
+    for(int n = 21; n <= 108; ++n) { p.note(0, n, 100, true, emit); p.note(0, n, 0, true, emit); }
+    CHECK(std::none_of(sounding.begin(), sounding.end(), [](bool b) { return b; }));
+    for(int n = 21; n <= 108; ++n)
+    {
+      CAPTURE(n);
+      p.note(0, n, 100, true, emit); CHECK(sounding[n]);
+      p.note(0, n, 0, true, emit); CHECK_FALSE(sounding[n]);
+    }
+  }
 }

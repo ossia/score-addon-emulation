@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <random>
 #include <stdexcept>
 #include <vector>
 namespace
@@ -75,7 +76,7 @@ TEST_CASE("Wurlitzer sustain and note lifetimes belong to their MIDI channel and
   e.reset();
   send(e, {0x90, 60, 80}); send(e, {0x90, 60, 95});
   CHECK(e.heldVoices() == 1); CHECK(e.activeVoices() == 1);
-  send(e, {0x80, 60, 0}); CHECK(e.heldVoices() == 1);
+  send(e, {0x80, 60, 0}); CHECK(e.heldVoices() == 0);
   send(e, {0x80, 60, 0}); CHECK(e.heldVoices() == 0);
   e.reset();
   send(e, {0x90, 96, 100}); send(e, {0x80, 96, 0});
@@ -147,26 +148,40 @@ TEST_CASE("Wurlitzer amplifier speaker tremolo and correction controls alter phy
     CHECK(audible(audio)); CHECK(audio != dry);
   }
 }
-TEST_CASE("Wurlitzer stolen held repetitions retain FIFO Note Off ownership", "[emulation][wurli]")
+TEST_CASE("Wurlitzer Note Off ends its key whatever Note Ons preceded it", "[emulation][wurli]")
+{
+  // A key struck again from half-way sends a second Note On and one Note Off.
+  Engine e{48000.};
+  send(e, {0x90, 49, 100}); send(e, {0x90, 49, 90}); send(e, {0x80, 49, 0});
+  CHECK(e.heldVoices() == 0);
+  for(int i = 0; i < 3; ++i) {
+    send(e, {0x90, 49, 100}); CHECK(e.heldVoices() == 1);
+    send(e, {0x80, 49, 0}); CHECK(e.heldVoices() == 0);
+    render(e, 256);
+  }
+  // A Note Off lost on a busy port: the key's next release still ends it.
+  e.reset();
+  send(e, {0x90, 49, 100}); render(e, 256);
+  send(e, {0x90, 49, 80}); render(e, 256); send(e, {0x80, 49, 0});
+  CHECK(e.heldVoices() == 0);
+}
+TEST_CASE("Wurlitzer stolen held reeds leave nothing owed to their key", "[emulation][wurli]")
 {
   Engine e{48000.};
   send(e, {0x90, 60, 100}); send(e, {0x90, 60, 90});
   for(uint8_t note = 61; note <= 123; ++note) send(e, {0x90, note, 100});
   REQUIRE(e.heldVoices() == 64);
-  send(e, {0x91, 40, 100}); // Steals the coalesced 60, retaining both pending offs.
+  send(e, {0x91, 40, 100}); // Steals 60 while its key is still down.
   REQUIRE(e.heldVoices() == 64);
   send(e, {0x80, 60, 0}); CHECK(e.heldVoices() == 64);
-  send(e, {0x90, 60, 95}); // New lifetime after the old reed was stolen.
-  send(e, {0x80, 60, 0}); CHECK(e.heldVoices() == 64);
+  send(e, {0x90, 60, 95}); // Steals 61 in turn.
+  CHECK(e.heldVoices() == 64);
   send(e, {0x80, 60, 0}); CHECK(e.heldVoices() == 63);
-  // A stolen lifetime remains a tombstone even after the fading voice disappears.
   e.reset();
   for(int i = 0; i < 65; ++i) send(e, {0x90, 60, 100});
   render(e, 1024);
   CHECK(e.heldVoices() == 1);
-  send(e, {0x80, 60, 0}); CHECK(e.heldVoices() == 1);
-  for(int i = 0; i < 64; ++i) send(e, {0x80, 60, 0});
-  CHECK(e.heldVoices() == 0);
+  send(e, {0x80, 60, 0}); CHECK(e.heldVoices() == 0);
 }
 TEST_CASE("Wurlitzer channel All Sound Off preserves another idle channel's pedal", "[emulation][wurli]")
 {
@@ -301,7 +316,7 @@ TEST_CASE("Wurlitzer MIDI channel allocation supplies sixteen independent mono l
   send(e, {0xb0, 64, 0}); CHECK(e.sustainedVoices() == 0);
 }
 
-TEST_CASE("Wurlitzer allocation changes and channel cleanup retain old FIFO debt and controllers", "[emulation][wurli][allocation]")
+TEST_CASE("Wurlitzer allocation changes and channel cleanup leave no Note Off owed", "[emulation][wurli][allocation]")
 {
   for(auto mode : {Allocation::Mono, Allocation::Poly, Allocation::MidiChannel}) {
     Settings s; Engine e{48000., s};
@@ -312,14 +327,12 @@ TEST_CASE("Wurlitzer allocation changes and channel cleanup retain old FIFO debt
     s.voiceAllocation = mode; REQUIRE(e.configure(s));
     send(e, {0x90, 60, 90}); send(e, {0x90, 60, 100});
     CHECK(e.heldVoices() == 1); CHECK(e.activeVoices() == 1);
-    send(e, {0x80, 60, 0}); CHECK(e.heldVoices() == 1);
-    send(e, {0x80, 60, 0}); CHECK(e.heldVoices() == 1);
+    send(e, {0x80, 60, 0}); CHECK(e.heldVoices() == 0); CHECK(e.sustainedVoices() == 1);
     send(e, {0x80, 60, 0}); CHECK(e.heldVoices() == 0); CHECK(e.sustainedVoices() == 1);
     for(uint8_t cc : {120, 123}) {
       e.reset();
       send(e, {0x90, 60, 80}); send(e, {0xb0, cc, 0});
       send(e, {0x90, 60, 100});
-      send(e, {0x80, 60, 0}); CHECK(e.heldVoices() == 1);
       send(e, {0x80, 60, 0}); CHECK(e.heldVoices() == 0);
       render(e, 512);
     }
@@ -391,7 +404,7 @@ TEST_CASE("Wurlitzer monophonic pedal priority retains sustained fallback candid
   send(e, {0xb0, 64, 0}); CHECK(e.sustainedVoices() == 0);
 }
 
-TEST_CASE("Wurlitzer All Notes Off honors latest sustained priority without losing FIFO debt", "[emulation][wurli][allocation][sustain]")
+TEST_CASE("Wurlitzer All Notes Off honors latest sustained priority", "[emulation][wurli][allocation][sustain]")
 {
   for(auto mode : {Allocation::Mono, Allocation::MidiChannel}) {
     Settings s; s.voiceAllocation = mode;
@@ -435,6 +448,50 @@ TEST_CASE("Wurlitzer every key falls silent after release with the default setti
     send(e, {0x80, uint8_t(note), 0});
     const auto tail = render(e, std::size_t(rate * (note < 92 ? .6 : 2.3)), 512);
     CHECK(20. * std::log10(rms(tail, tail.size() - std::size_t(rate / 10)) + 1e-30) < -120.);
+    CHECK(e.activeVoices() == 0);
+  }
+}
+TEST_CASE("Wurlitzer every key releases normally after a keyboard smash", "[emulation][wurli][release]")
+{
+  // Smashes hold more keys than there are reeds, restrike keys from half-way,
+  // release with either Note Off form, lose some Note Offs and work the pedal.
+  for(unsigned seed : {1u, 2u, 3u}) {
+    CAPTURE(seed);
+    std::mt19937 rng{seed};
+    Engine e{48000.};
+    std::array<bool, 128> down{};
+    bool pedal{};
+    std::size_t mostHeld{};
+    for(int i = 0; i < 4000; ++i) {
+      const bool smash = (i / 250) % 2 == 0;
+      const auto note = uint8_t(21 + rng() % 88);
+      const auto r = rng() % 100;
+      if(r < 2) { pedal = !pedal; send(e, {0xb0, 64, uint8_t(pedal ? 127 : 0)}); }
+      else if(!down[note]) {
+        if(smash || r < 30) { send(e, {0x90, note, uint8_t(1 + rng() % 127)}); down[note] = true; }
+      }
+      else if(r < 12) send(e, {0x90, note, uint8_t(1 + rng() % 127)});
+      else if(!smash || r < 25) {
+        if(r >= 15) send(e, {uint8_t(r & 1 ? 0x80 : 0x90), note, 0});
+        down[note] = false;
+      }
+      mostHeld = std::max(mostHeld, e.heldVoices());
+      if(rng() % 16 == 0) render(e, rng() % 512);
+    }
+    CHECK(mostHeld == 64);
+    for(int n = 0; n < 128; ++n) if(down[n]) send(e, {0x80, uint8_t(n), 0});
+    send(e, {0xb0, 64, 0});
+    // A key whose Note Off was lost sounds until it is played again.
+    for(int n = 21; n <= 108; ++n) { send(e, {0x90, uint8_t(n), 100}); send(e, {0x80, uint8_t(n), 0}); }
+    CHECK(e.heldVoices() == 0); CHECK(e.sustainedVoices() == 0);
+    for(int n = 21; n <= 108; ++n) {
+      CAPTURE(n);
+      send(e, {0x90, uint8_t(n), 100}); render(e, 64);
+      CHECK(e.heldVoices() == 1);
+      send(e, {0x80, uint8_t(n), 0});
+      CHECK(e.heldVoices() == 0); CHECK(e.sustainedVoices() == 0);
+    }
+    render(e, 48000 * 3, 512);
     CHECK(e.activeVoices() == 0);
   }
 }

@@ -2,6 +2,7 @@
 #include <Emulation/Wavetable/Engine.hpp>
 #include <Emulation/Volume.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include "KeyboardSmash.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -30,7 +31,8 @@ TEST_CASE("Wavetable coalesces retriggers within its physical polyphony limit", 
     Engine e{48000, settings(model)}; const int n = model == Model::HuC6280 ? 6 : 5;
     send(e, {0x90, 60, 127}); send(e, {0x90, 60, 100});
     REQUIRE(e.activeVoices() == 1);
-    send(e, {0x80, 60, 0}); CHECK(e.activeVoices() == 1);
+    send(e, {0x80, 60, 0}); CHECK(e.activeVoices() == 0);
+    send(e, {0x90, 60, 127});
     for(int i = 1; i < n; ++i) send(e, {0x90, uint8_t(60 + i), 127});
     REQUIRE(e.activeVoices() == n); send(e, {0x90, 72, 127});
     send(e, {0x80, 60, 0}); CHECK(e.activeVoices() == n);
@@ -249,14 +251,13 @@ TEST_CASE("Wavetable mono lines retain original channel expression and held-note
     }
 }
 
-TEST_CASE("Wavetable mode changes drain stale note-offs and respect reserved mono resources", "[emulation][wavetable][allocation]") {
+TEST_CASE("Wavetable mode changes leave no note-off owed and respect reserved mono resources", "[emulation][wavetable][allocation]") {
   for(auto model : {Model::Scc, Model::SccPlus, Model::HuC6280}) {
     auto s = settings(model); Engine e{48000, s};
     send(e, {0x90, 60, 127});
     REQUIRE(e.setScalarControl(VoiceAssignment, int(Assignment::Fixed)));
     CHECK(e.activeVoices() == 0);
-    send(e, {0x90, 60, 127}); send(e, {0x80, 60, 0});
-    CHECK(e.activeVoices() == 1);
+    send(e, {0x90, 60, 127}); CHECK(e.activeVoices() == 1);
     send(e, {0x80, 60, 0}); CHECK(e.activeVoices() == 0);
     s.assignment = Assignment::Mono; s.channels[4].enabled = false;
     if(model == Model::HuC6280) s.lfoDepth = 1;
@@ -266,8 +267,7 @@ TEST_CASE("Wavetable mode changes drain stale note-offs and respect reserved mon
     CHECK(e.voiceNote(4) == -1);
     if(model == Model::HuC6280) CHECK(e.voiceNote(1) == -1);
     send(e, {0xb0, 120, 0}); CHECK(e.activeVoices() == 0);
-    send(e, {0x90, 64, 127}); send(e, {0x80, 64, 0});
-    CHECK(e.activeVoices() == 4);
+    send(e, {0x90, 64, 127}); CHECK(e.activeVoices() == 4);
     send(e, {0x80, 64, 0}); CHECK(e.activeVoices() == 0);
   }
 }
@@ -284,5 +284,40 @@ TEST_CASE("SCC channels fall to exact silence within a few buffers of a note-off
       render(e, 2 * block, block);
       const auto tail = render(e, 2 * block, block);
       CHECK(std::all_of(tail.begin(), tail.end(), [](double x) { return x == 0.; }));
+    }
+}
+
+TEST_CASE("Wavetable note-off ends its key whatever note-ons preceded it", "[emulation][wavetable][allocation]") {
+  for(auto model : {Model::Scc, Model::SccPlus, Model::HuC6280})
+    for(auto mode : {Assignment::Polyphonic, Assignment::Fixed, Assignment::Mono}) {
+      CAPTURE(int(model), int(mode));
+      auto s = settings(model); s.assignment = mode;
+      Engine e{48000, s};
+      // A key struck again from half-way sends a second note-on and one note-off.
+      send(e, {0x90, 49, 100}); send(e, {0x90, 49, 90}); send(e, {0x80, 49, 0});
+      CHECK(e.activeVoices() == 0);
+      send(e, {0x90, 49, 100}); CHECK(e.activeVoices() > 0);
+      send(e, {0x80, 49, 0}); CHECK(e.activeVoices() == 0);
+    }
+}
+
+TEST_CASE("Wavetable keys release normally after a keyboard smash", "[emulation][wavetable][allocation]") {
+  for(auto model : {Model::Scc, Model::SccPlus, Model::HuC6280})
+    for(auto mode : {Assignment::Polyphonic, Assignment::Mono}) {
+      CAPTURE(int(model), int(mode));
+      auto s = settings(model); s.assignment = mode;
+      Engine e{48000, s};
+      Emulation::Test::keyboardSmash(7, 3000, 0,
+          [&](const auto& m) { e.midi(m); }, [&](std::size_t n) { render(e, n); });
+      REQUIRE(e.error() == nullptr);
+      // A key whose note-off was lost sounds until it is played again.
+      for(int n = 21; n <= 108; ++n) { send(e, {0x90, uint8_t(n), 100}); send(e, {0x80, uint8_t(n), 0}); }
+      CHECK(e.activeVoices() == 0);
+      for(int n = 21; n <= 108; ++n) {
+        CAPTURE(n);
+        send(e, {0x90, uint8_t(n), 100}); render(e, 64);
+        CHECK(e.activeVoices() > 0);
+        send(e, {0x80, uint8_t(n), 0}); CHECK(e.activeVoices() == 0);
+      }
     }
 }

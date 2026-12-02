@@ -60,9 +60,26 @@ void drain(Execution::DocumentPlugin& plug)
   Execution::GCCommand retired;
   while(context.gcQueue.try_dequeue(retired)) retired();
 }
+// The preset data with one stored control replaced.
+QByteArray withControl(const QByteArray& data, int c, const ossia::value& value)
+{
+  auto object = QJsonDocument::fromJson(data).object();
+  auto values = object.value(QStringLiteral("Controls")).toArray();
+  JSONReader writer;
+  writer.readFrom(value);
+  for(int i = 0; i < values.size(); ++i)
+  {
+    auto entry = values[i].toArray();
+    if(entry[0].toInt() != c + 1) continue;
+    entry[1] = QJsonDocument::fromJson(writer.toByteArray()).object();
+    values[i] = entry;
+  }
+  object[QStringLiteral("Controls")] = values;
+  return QJsonDocument{object}.toJson(QJsonDocument::Compact);
+}
 }
 
-TEST_CASE("OPL gain domains migrate without rescaling saved values and presets", "[emulation][opl][document][preset]")
+TEST_CASE("OPL gain round-trips its value and domain without rescaling", "[emulation][opl][document][preset]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx); REQUIRE(doc);
@@ -72,7 +89,6 @@ TEST_CASE("OPL gain domains migrate without rescaling saved values and presets",
       CAPTURE(gain);
       control(model, Volume).setValue(gain);
       control(model, Volume).setInit(.625f);
-      control(model, Volume).setDomain(ossia::make_domain(0.f, gain <= 1.f ? 1.f : Emulation::MaxVolume));
       const auto json = toValue(score::marshall<JSONObject>(*base));
       JSONObject::Deserializer reader{json}; ProcessModel restored{reader, nullptr};
       QByteArray bytes; DataStream::Serializer writer{&bytes};
@@ -107,8 +123,7 @@ TEST_CASE("OPL gain domains migrate without rescaling saved values and presets",
       }
       for(float invalid : {-1.f, Emulation::MaxVolume + 1.f}) {
         auto rejected = preset;
-        rejected.data = "[[" + QByteArray::number(Volume + 1) + ", {\"Float\":"
-            + QByteArray::number(invalid) + "}]]";
+        rejected.data = withControl(preset.data, Volume, invalid);
         restored.loadPreset(rejected);
         CHECK(control(restored, Volume).value() == ossia::value{gain});
         CHECK_FALSE(restored.error().isEmpty());
@@ -252,62 +267,6 @@ TEST_CASE("OPL document execution honors timestamps and inline patch edits", "[e
         for(double sample : node->audio->data.channel(0)) peak = std::max(peak, std::abs(sample));
     }
     CHECK(peak < 1e-6);
-  });
-}
-
-TEST_CASE("OPL legacy documents migrate volume and instrument selection without changing sound", "[emulation][opl][document]")
-{
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
-    auto* doc = score::test::new_document(ctx); REQUIRE(doc);
-    auto* base = score::test::add_process(*doc, QString::fromLatin1(uuid), {}); REQUIRE(base);
-    auto& model = static_cast<ProcessModel&>(*base);
-    control(model, ProgramNumber).setValue(6);
-    control(model, operatorControl(1, Level)).setValue(29);
-    control(model, Volume).setValue(.25f);
-    const auto expected = encodeBank(*model.bank());
-    for(int schema : {1, 2, 3, 4})
-    {
-      CAPTURE(schema);
-      auto json = toValue(score::marshall<JSONObject>(*base));
-      json["Schema"].SetInt(schema);
-      json["Inlets"].PopBack();
-      if(schema <= 3) json["Inlets"].PopBack();
-      if(schema <= 2) json["Inlets"].PopBack();
-      if(schema == 1) json["Inlets"].PopBack();
-      JSONObject::Deserializer reader{json};
-      ProcessModel restored{reader, nullptr};
-      CHECK(ossia::convert<float>(control(restored, Volume).value()) == (schema == 1 ? 1.f : .25f));
-      CHECK(ossia::convert<int>(control(restored, InstrumentIndex).value()) == 6);
-      CHECK(ossia::convert<int>(control(restored, VoiceAllocation).value()) == 1);
-      CHECK(ossia::convert<int>(control(restored, DrumChannels).value()) == 0);
-      CHECK(encodeBank(*restored.bank()) == expected);
-      control(restored, Volume).setValue(.3f);
-      control(restored, InstrumentIndex).setValue(2);
-      CHECK(restored.selectedAddress() == Address{false, 0, 0, 2});
-      CHECK(ossia::convert<float>(control(restored, Volume).value()) == .3f);
-      CHECK(encodeBank(*restored.bank()) == expected);
-
-      QByteArray binary;
-      DataStream::Serializer writer{&binary};
-      TSerializer<DataStream, score::Entity<Process::ProcessModel>>::readFrom(writer, model);
-      writer.read(static_cast<const Process::ProcessModel&>(model));
-      writer.m_stream << quint32(schema) << QStringLiteral("ymfm") << model.filePath()
-          << QByteArray{reinterpret_cast<const char*>(expected.data()), qsizetype(expected.size())};
-      auto legacyPorts = model.inlets();
-      legacyPorts.pop_back();
-      if(schema <= 3) legacyPorts.pop_back();
-      if(schema <= 2) legacyPorts.pop_back();
-      if(schema == 1) legacyPorts.pop_back();
-      readPorts(writer, legacyPorts, model.outlets());
-      writer.insertDelimiter();
-      DataStream::Deserializer binaryReader{binary};
-      ProcessModel binaryRestored{binaryReader, nullptr};
-      CHECK(ossia::convert<float>(control(binaryRestored, Volume).value()) == (schema == 1 ? 1.f : .25f));
-      CHECK(ossia::convert<int>(control(binaryRestored, InstrumentIndex).value()) == 6);
-      CHECK(ossia::convert<int>(control(binaryRestored, VoiceAllocation).value()) == 1);
-      CHECK(ossia::convert<int>(control(binaryRestored, DrumChannels).value()) == 0);
-      CHECK(encodeBank(*binaryRestored.bank()) == expected);
-    }
   });
 }
 
@@ -643,7 +602,7 @@ TEST_CASE("OPL native presets recall the whole edited bank without loading prove
   });
 }
 
-TEST_CASE("OPL invalid whole-bank and legacy presets are atomic", "[emulation][opl][document][preset]")
+TEST_CASE("OPL invalid whole-bank and incomplete presets are atomic", "[emulation][opl][document][preset]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx); REQUIRE(doc);
@@ -671,10 +630,9 @@ TEST_CASE("OPL invalid whole-bank and legacy presets are atomic", "[emulation][o
     for(int c = 0; c < ControlCount; ++c)
       QObject::connect(&control(model, c), &Process::ControlInlet::valueChanged,
           &observer, [&] { ++publications; });
-    for(bool legacy : {false, true})
-      for(int invalid : std::array<int, 7>{ChipModel, Chips, FourOps, SoftPan, VoiceMode, RhythmMode, operatorControl(0, Waveform)})
+    for(int invalid : std::array<int, 7>{ChipModel, Chips, FourOps, SoftPan, VoiceMode, RhythmMode, operatorControl(0, Waveform)})
       {
-        CAPTURE(legacy, invalid);
+        CAPTURE(invalid);
         auto values = envelope.value(QStringLiteral("Controls")).toArray();
         replace(values, File, std::string{"missing-preset-bank.wopl"});
         if(invalid == SoftPan) replace(values, invalid, true);
@@ -688,13 +646,29 @@ TEST_CASE("OPL invalid whole-bank and legacy presets are atomic", "[emulation][o
         auto candidate = original;
         auto object = envelope;
         object[QStringLiteral("Controls")] = values;
-        candidate.data = legacy ? QJsonDocument{values}.toJson(QJsonDocument::Compact)
-            : QJsonDocument{object}.toJson(QJsonDocument::Compact);
+        candidate.data = QJsonDocument{object}.toJson(QJsonDocument::Compact);
         model.loadPreset(candidate);
         CHECK_FALSE(model.error().isEmpty());
         CHECK(model.savePreset().data == original.data);
         CHECK(publications == 0);
       }
+    // A preset that leaves out a control, or is only its control array, is rejected.
+    {
+      auto values = envelope.value(QStringLiteral("Controls")).toArray();
+      values.removeLast();
+      auto object = envelope;
+      object[QStringLiteral("Controls")] = values;
+      for(const auto& data : {QJsonDocument{object}.toJson(QJsonDocument::Compact),
+              QJsonDocument{envelope.value(QStringLiteral("Controls")).toArray()}.toJson(QJsonDocument::Compact)})
+      {
+        auto candidate = original;
+        candidate.data = data;
+        model.loadPreset(candidate);
+        CHECK_FALSE(model.error().isEmpty());
+        CHECK(model.savePreset().data == original.data);
+        CHECK(publications == 0);
+      }
+    }
     // Also validate non-selected bank slots, not only the controls shown in the panel.
     auto incompatibleBank = *model.bank();
     findProgram(incompatibleBank, Address{false, 0, 0, 6})->instrument.operators[0].waveform_E0 = 7;
@@ -804,7 +778,7 @@ TEST_CASE("OPL native routing exposes secondary feedback in both four-operator m
   });
 }
 
-TEST_CASE("OPL allocation persists, automates, undoes and migrates legacy presets",
+TEST_CASE("OPL allocation persists, automates, undoes and rejects presets without it",
           "[emulation][opl][document][allocation]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
@@ -851,10 +825,10 @@ TEST_CASE("OPL allocation persists, automates, undoes and migrates legacy preset
         if(controls[i].toArray()[0].toInt() == VoiceAllocation + 1) controls.removeAt(i);
       object[QStringLiteral("Controls")] = controls;
       preset.data = QJsonDocument{object}.toJson(QJsonDocument::Compact);
-      control(restored, VoiceAllocation).setValue(0);
+      control(restored, VoiceAllocation).setValue((mode + 1) % 3);
       restored.loadPreset(preset);
-      CHECK(restored.error().isEmpty());
-      CHECK(control(restored, VoiceAllocation).value() == ossia::value{1});
+      CHECK_FALSE(restored.error().isEmpty());
+      CHECK(control(restored, VoiceAllocation).value() == ossia::value{(mode + 1) % 3});
     }
   });
 }

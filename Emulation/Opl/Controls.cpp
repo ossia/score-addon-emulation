@@ -72,6 +72,8 @@ void setInstrumentControl(ADL_Instrument& i, int c, int v) noexcept
     default: break;
   }
 }
+namespace
+{
 Process::ControlInlet* makeVolumeControl(QObject* parent)
 {
   return new Process::FloatSlider{0.f, MaxVolume, 1.f, QStringLiteral("Volume"),
@@ -100,6 +102,7 @@ Process::ControlInlet* makeDrumChannelsControl(QObject* parent)
       "Channel 10 plays the drum kit on MIDI channel 10 only, as General MIDI does. "
       "Every channel plays the selected drum kit on all sixteen MIDI channels."));
   return c;
+}
 }
 std::vector<Process::ControlInlet*> makeControls(QObject* parent)
 {

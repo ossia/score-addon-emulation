@@ -82,7 +82,6 @@ Process::Preset ProcessModel::savePreset() const noexcept
   auto preset = Process::ProcessModel::savePreset();
   preset.key = {Metadata<ConcreteKey_k, ProcessModel>::get(), {}};
   preset.data = QJsonDocument{QJsonObject{
-      {QStringLiteral("Schema"), 1},
       {QStringLiteral("Backend"), QStringLiteral("ymfm")},
       {QStringLiteral("WOPL"), QString::fromLatin1(bankData().toBase64())},
       {QStringLiteral("Controls"), QJsonDocument::fromJson(preset.data).array()}}}.toJson(QJsonDocument::Compact);
@@ -91,51 +90,38 @@ Process::Preset ProcessModel::savePreset() const noexcept
 void ProcessModel::loadPreset(const Process::Preset& preset)
 {
   const auto json = QJsonDocument::fromJson(preset.data);
-  if(!json.isObject() && !json.isArray())
+  const auto object = json.object();
+  if(!json.isObject()
+     || object.value(QStringLiteral("Backend")).toString() != QStringLiteral("ymfm")
+     || !object.value(QStringLiteral("Controls")).isArray()
+     || !object.value(QStringLiteral("WOPL")).isString())
   { setEditError(QStringLiteral("Invalid OPL preset.")); return; }
-  auto controls = preset;
   std::shared_ptr<Bank> bank;
-  if(json.isObject())
-  {
-    const auto object = json.object();
-    if(object.value(QStringLiteral("Schema")).toInt() != 1
-       || object.value(QStringLiteral("Backend")).toString() != QStringLiteral("ymfm")
-       || !object.value(QStringLiteral("Controls")).isArray()
-       || !object.value(QStringLiteral("WOPL")).isString())
-    { setEditError(QStringLiteral("Unsupported OPL preset schema.")); return; }
-    const auto bytes = QByteArray::fromBase64(object.value(QStringLiteral("WOPL")).toString().toLatin1(),
-        QByteArray::AbortOnBase64DecodingErrors);
-    try
-    {
-      if(bytes.size() > maxBankBytes
-         || (bytes.isEmpty() && !object.value(QStringLiteral("WOPL")).toString().isEmpty()))
-        throw std::runtime_error("Invalid inline WOPL preset data.");
-      if(!bytes.isEmpty())
-        bank = std::make_shared<Bank>(decodeBank({reinterpret_cast<const uint8_t*>(bytes.constData()),
-            std::size_t(bytes.size())}));
-    }
-    catch(const std::exception& e) { setEditError(QString::fromUtf8(e.what())); return; }
-    controls.data = QJsonDocument{object.value(QStringLiteral("Controls")).toArray()}.toJson(QJsonDocument::Compact);
-  }
-  else if(m_bank) bank = std::make_shared<Bank>(*m_bank);
+  const auto bytes = QByteArray::fromBase64(object.value(QStringLiteral("WOPL")).toString().toLatin1(),
+      QByteArray::AbortOnBase64DecodingErrors);
   std::array<ossia::value, ControlCount> staged;
-  bool hasInstrumentIndex{};
-  for(int c = 0; c < ControlCount; ++c) staged[c] = control(*this, c).value();
-  // Older presets must restore native Poly, not inherit the current live mode.
-  staged[VoiceAllocation] = 1;
-  staged[DrumChannels] = int(DrumChannelMode::Channel10);
   try
   {
-    const auto data = readJson(controls.data);
-    if(!data.IsArray()) throw std::runtime_error("Invalid OPL preset controls.");
+    if(bytes.size() > maxBankBytes
+       || (bytes.isEmpty() && !object.value(QStringLiteral("WOPL")).toString().isEmpty()))
+      throw std::runtime_error("Invalid inline WOPL preset data.");
+    if(!bytes.isEmpty())
+      bank = std::make_shared<Bank>(decodeBank({reinterpret_cast<const uint8_t*>(bytes.constData()),
+          std::size_t(bytes.size())}));
+    // A preset stores every control exactly once.
+    std::array<bool, ControlCount> seen{};
+    const auto data = readJson(QJsonDocument{object.value(QStringLiteral("Controls")).toArray()}
+        .toJson(QJsonDocument::Compact));
     for(const auto& entry : data.GetArray())
     {
       if(!entry.IsArray() || entry.Size() != 2 || !entry[0].IsInt()
-         || entry[0].GetInt() < 1 || entry[0].GetInt() > ControlCount)
+         || entry[0].GetInt() < 1 || entry[0].GetInt() > ControlCount || seen[entry[0].GetInt() - 1])
         throw std::runtime_error("Invalid OPL preset control entry.");
+      seen[entry[0].GetInt() - 1] = true;
       staged[entry[0].GetInt() - 1] = JsonValue{entry[1]}.to<ossia::value>();
-      hasInstrumentIndex |= entry[0].GetInt() == InstrumentIndex + 1;
     }
+    if(std::find(seen.begin(), seen.end(), false) != seen.end())
+      throw std::runtime_error("OPL preset does not store every control.");
     ADL_Instrument registers{};
     registers.version = ADLMIDI_InstrumentVersion;
     for(int c = 0; c < ControlCount; ++c)
@@ -195,18 +181,10 @@ void ProcessModel::loadPreset(const Process::Preset& preset)
       throw std::runtime_error("OPL bank address cannot be selected by MIDI.");
     if(const auto* error = instrumentError(registers, address, next))
       throw std::runtime_error(error);
-    if(hasInstrumentIndex)
-    {
-      const auto selected = instrumentAddress(bank.get(), number(InstrumentIndex));
-      if(!selected || *selected != address)
-        throw std::runtime_error("OPL preset instrument does not match its bank address.");
-    }
-    // Legacy fixed-control presets own only their selected instrument's registers.
+    const auto selected = instrumentAddress(bank.get(), number(InstrumentIndex));
+    if(!selected || *selected != address)
+      throw std::runtime_error("OPL preset instrument does not match its bank address.");
     // Validate the prospective bank before publishing controls or cancelling imports.
-    if(json.isArray() && bank)
-      if(auto* patch = findProgram(*bank, address))
-        for(int c = VoiceMode; c < InstrumentControlEnd; ++c)
-          setInstrumentControl(patch->instrument, c, number(c));
     if(bank)
       if(const auto* error = bankError(*bank, next)) throw std::runtime_error(error);
   }
@@ -290,32 +268,9 @@ void ProcessModel::wireControls()
   if(!std::isfinite(volume) || volume < 0. || volume > MaxVolume)
     throw std::runtime_error("OPL volume must be finite and in [0, 32].");
   m_acceptedVolume = float(volume);
-  // Restore the current domain without rescaling values, IDs or automation.
-  control(*this, Volume).setDomain(ossia::make_domain(0.f, MaxVolume));
   { QScopedValueRollback guard{m_syncing, true};
     control(*this, File).setValue(m_filePath.toStdString()); }
   syncPatchControls();
-  const struct { int id; const char* oldName; const char* name; } names[]{
-      {ChipModel, "Chip model", "OPL chip model"}, {Chips, "Chips", "OPL chip count"},
-      {FourOps, "Four-op channels", "OPL four-op channels"},
-      {Feedback1, "Feedback 1", "Voice 1 feedback"},
-      {Feedback2, "Feedback 2", "Voice 2 feedback"},
-      {Connection1, "Additive 1", "Voice 1 additive connection"},
-      {Connection2, "Additive 2", "Voice 2 additive connection"},
-      {Blank, "Blank", "Instrument blank"}};
-  for(const auto& name : names)
-    if(control(*this, name.id).name() == QString::fromLatin1(name.oldName))
-      control(*this, name.id).setName(QString::fromLatin1(name.name));
-  for(int op = 0; op < 4; ++op)
-  {
-    const auto prefix = QStringLiteral("Op %1 ").arg(op + 1);
-    auto& multiplier = control(*this, operatorControl(op, Multiplier));
-    if(multiplier.name() == prefix + QStringLiteral("Multiplier"))
-      multiplier.setName(prefix + QStringLiteral("Multiplier code"));
-    auto& attenuation = control(*this, operatorControl(op, Level));
-    if(attenuation.name() == prefix + QStringLiteral("Attenuation"))
-      attenuation.setName(prefix + QStringLiteral("Attenuation (0.75 dB steps)"));
-  }
   m_acceptedSettings = settings();
   syncDomains();
   for(int c = 0; c < ControlCount; ++c)

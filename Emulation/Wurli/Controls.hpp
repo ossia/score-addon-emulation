@@ -5,6 +5,4 @@
 namespace Emulation::Wurli
 {
 std::vector<Process::ControlInlet*> makeControls(QObject*);
-Process::ComboBox* makeAllocationControl(QObject*);
-void updateControlMetadata(Process::ControlInlet&, int);
 }

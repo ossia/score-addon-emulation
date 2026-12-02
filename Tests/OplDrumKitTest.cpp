@@ -157,16 +157,6 @@ TEST_CASE("OPL drum kits play from every MIDI channel when asked, and only then"
     JSONObject::Deserializer reader{json};
     ProcessModel document{reader, nullptr};
     CHECK(control(document, DrumChannels).value() == ossia::value{1});
-    // Presets saved before the control existed keep the General MIDI routing.
-    auto object = QJsonDocument::fromJson(preset.data).object();
-    auto controls = object.value(QStringLiteral("Controls")).toArray();
-    for(qsizetype i = controls.size(); i-- > 0;)
-      if(controls[i].toArray()[0].toInt() == DrumChannels + 1) controls.removeAt(i);
-    object[QStringLiteral("Controls")] = controls;
-    preset.data = QJsonDocument{object}.toJson(QJsonDocument::Compact);
-    restored.loadPreset(preset);
-    CHECK(restored.error().isEmpty());
-    CHECK(control(restored, DrumChannels).value() == ossia::value{0});
   });
 }
 

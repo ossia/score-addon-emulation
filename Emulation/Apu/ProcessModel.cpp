@@ -92,7 +92,7 @@ void ProcessModel::controlChanged(int c) {
   m_settings=next; if(c==ChipModel)syncControls();setControlError({});settingsChanged();
 }
 QByteArray ProcessModel::stateData() const {
-  QJsonObject o{{"Schema",5},{"Backend","console-apu"},{"Routing",int(m_settings.routing)}};
+  QJsonObject o{{"Backend","console-apu"},{"Routing",int(m_settings.routing)}};
   for(int c=0;c<RoleBase;++c)if(scalarKeys[c]) {
     if(c==DmcLoop)o[scalarKeys[c]]=m_settings.dmcLoop;
     else o[scalarKeys[c]]=controlValue(m_settings,c);
@@ -116,8 +116,7 @@ QByteArray ProcessModel::stateData() const {
 }
 void ProcessModel::restoreState(const QByteArray& data) {
   const auto doc=QJsonDocument::fromJson(data);const auto o=doc.object();
-  const auto schema=number(o,"Schema");
-  if(!doc.isObject()||schema!=5||o["Backend"].toString()!=QStringLiteral("console-apu"))throw std::runtime_error("Unsupported APU state schema.");
+  if(!doc.isObject()||o["Backend"].toString()!=QStringLiteral("console-apu"))throw std::runtime_error("Unsupported APU state backend.");
   Settings next;
   for(int c=0;c<RoleBase;++c)if(scalarKeys[c])if(!setScalar(next,c,number(o,scalarKeys[c],c==DmcLoop)))throw std::runtime_error("Invalid APU settings.");
   const auto readRoles=[&](const QJsonValue& value) {

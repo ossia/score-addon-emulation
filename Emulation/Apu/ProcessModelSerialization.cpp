@@ -10,11 +10,10 @@
 #include <rapidjson/writer.h>
 #include <stdexcept>
 template<> void DataStreamReader::read(const Emulation::Apu::ProcessModel& p) {
-  m_stream << quint32{1} << p.stateData();readPorts(*this,p.m_inlets,p.m_outlets);insertDelimiter();
+  m_stream << p.stateData();readPorts(*this,p.m_inlets,p.m_outlets);insertDelimiter();
 }
 template<> void DataStreamWriter::write(Emulation::Apu::ProcessModel& p) {
-  quint32 version{};QByteArray data;m_stream>>version>>data;
-  if(version!=1)throw std::runtime_error("Unsupported APU binary schema.");
+  QByteArray data;m_stream>>data;
   writePorts(*this,components.interfaces<Process::PortFactoryList>(),p.m_inlets,p.m_outlets,&p);checkDelimiter();
   p.restoreState(data);
 }

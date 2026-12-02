@@ -76,7 +76,7 @@ TEST_CASE("LA new patches route one instrument to MIDI 1 and layer enables use n
   REQUIRE(setControl(p, partControl(1, Reserve), 5));
   CHECK(validate(p));
 }
-TEST_CASE("LA schema preserves all edited memory timbres and ROM references", "[emulation][la]")
+TEST_CASE("LA state preserves all edited memory timbres and ROM references", "[emulation][la]")
 {
   auto p = defaultPatch();
   CHECK_FALSE(validate(p));
@@ -106,7 +106,7 @@ TEST_CASE("LA schema preserves all edited memory timbres and ROM references", "[
   CHECK_FALSE(setControl(p, EditTimbre, .5));
   const auto bytes = encodePatch(p);
   auto truncated = bytes; truncated.pop_back(); CHECK_THROWS_AS(decodePatch(truncated), std::runtime_error);
-  auto unsupported = bytes; unsupported[0] ^= 1; CHECK_THROWS_AS(decodePatch(unsupported), std::runtime_error);
+  auto corrupt = bytes; corrupt[0] ^= 1; CHECK_THROWS_AS(decodePatch(corrupt), std::runtime_error);
   auto trailing = bytes; trailing.push_back(0); CHECK_THROWS_AS(decodePatch(trailing), std::runtime_error);
   p.values[partControl(0, Bank)] = 1; p.values[partControl(0, Program)] = 127;
   CHECK(validate(p)); CHECK_THROWS_AS(encodePatch(p), std::runtime_error);
@@ -139,33 +139,6 @@ TEST_CASE("LA bank destinations retain selections and standalone programs edit o
   REQUIRE(setControl(restored, partControl(0, Bank), 1));
   CHECK(restored.values[partControl(0, Program)] == 23);
   CHECK(restored.timbres == authored);
-}
-TEST_CASE("LA legacy state seeds destination memory without losing authored timbres", "[emulation][la]")
-{
-  auto p = defaultPatch();
-  p.values[RhythmChannel] = 9;
-  for(int part = 0; part < 8; ++part)
-    p.values[partControl(part, Channel)] = part + 1;
-  REQUIRE(setControl(p, partControl(0, Program), 100));
-  REQUIRE(setControl(p, partialControl(2, 23), 31));
-  auto legacy = encodePatch(p);
-  legacy.resize(legacy.size() - 4); // SLA3 appended allocation.
-  // SLA1 has no per-bank selections or sound-provenance hashes.
-  const auto extension = 4 + 4 * 4 + 8 + 4 * TimbreBase;
-  legacy.erase(legacy.begin() + extension, legacy.begin() + extension + 8 * 5 * 4 + 8);
-  legacy[3] = '1';
-  auto restored = decodePatch(legacy);
-  CHECK(restored.values == p.values);
-  CHECK(restored.values[RhythmChannel] == 9);
-  for(int part = 0; part < 8; ++part)
-    CHECK(restored.values[partControl(part, Channel)] == part + 1);
-  CHECK(decodePatch(encodePatch(restored)) == restored);
-  CHECK(restored.timbres == p.timbres);
-  CHECK(restored.allocation == Allocation::Poly);
-  REQUIRE(setControl(restored, partControl(0, Bank), 1));
-  CHECK_FALSE(validate(restored));
-  REQUIRE(setControl(restored, partControl(0, Bank), 0));
-  CHECK(restored.values[partControl(0, Program)] == 100);
 }
 TEST_CASE("LA missing and unrecognized ROM errors are actionable without accepting fake ROMs", "[emulation][la]")
 {
@@ -440,16 +413,12 @@ TEST_CASE("LA all-notes-off sustain and full MIDI key space stay bounded", "[emu
   CHECK(last == std::array<int, 3>{14, 127, 64});
 }
 
-TEST_CASE("LA SLA2 migration preserves authored routing and defaults to Poly", "[emulation][la][allocation]")
+TEST_CASE("LA allocation round-trips without changing authored routing", "[emulation][la][allocation]")
 {
   auto p = defaultPatch();
   p.values[partControl(0, Channel)] = 8;
   p.values[partControl(1, Channel)] = 8;
   p.values[RhythmChannel] = 8;
-  auto bytes = encodePatch(p);
-  bytes[3] = '2';
-  bytes.resize(bytes.size() - 4);
-  CHECK(decodePatch(bytes) == p);
   for(int mode = 0; mode < 3; ++mode)
   {
     REQUIRE(setControl(p, VoiceAllocation, mode));

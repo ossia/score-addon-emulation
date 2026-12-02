@@ -1,10 +1,10 @@
 #include "ProcessModel.hpp"
 #include "Controls.hpp"
-#include <Emulation/Volume.hpp>
 #include <Emulation/WaveformInlet.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <score/model/EntitySerialization.hpp>
 #include <QScopedValueRollback>
+#include <algorithm>
 #include <stdexcept>
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(Emulation::Wavetable::ProcessModel)
@@ -21,7 +21,6 @@ void writeValues(JSONReader& r, const Values& values) {
 QByteArray presetData(const Values& values, const LevelMaxima& levels) {
   JSONReader r;
   r.stream.StartObject();
-  r.stream.Key("Schema"); r.stream.Int(4);
   r.stream.Key("Controls"); writeValues(r, values);
   r.stream.Key("LevelMaximums"); r.stream.StartArray();
   for(double level : levels) r.stream.Double(level);
@@ -85,26 +84,27 @@ Process::Preset ProcessModel::savePreset() const noexcept {
 void ProcessModel::loadPreset(const Process::Preset& preset) {
   try {
     const auto doc = readJson(preset.data);
-    if(!doc.IsObject() || !doc.HasMember("Schema") || !doc["Schema"].IsInt() || doc["Schema"].GetInt() != 4
-        || !doc.HasMember("Controls") || !doc["Controls"].IsArray())
-      throw std::runtime_error("Unsupported wavetable preset schema.");
+    if(!doc.IsObject() || !doc.HasMember("Controls") || !doc["Controls"].IsArray()
+        || !doc.HasMember("LevelMaximums"))
+      throw std::runtime_error("Invalid wavetable preset.");
     Values values;
     const auto destinationLevels = levelMaxima();
-    auto sourceLevels = normalizedLevels;
-    if(doc.HasMember("LevelMaximums")) {
-      const auto& levels = doc["LevelMaximums"];
-      if(!levels.IsArray() || levels.Size() != 6) throw std::runtime_error("Invalid wavetable preset level domains.");
-      for(int ch = 0; ch < 6; ++ch) {
-        if(!levels[ch].IsNumber() || !std::isfinite(levels[ch].GetDouble()) || levels[ch].GetDouble() <= 0.)
-          throw std::runtime_error("Invalid wavetable preset level domain.");
-        sourceLevels[ch] = levels[ch].GetDouble();
-      }
+    LevelMaxima sourceLevels;
+    const auto& levels = doc["LevelMaximums"];
+    if(!levels.IsArray() || levels.Size() != 6) throw std::runtime_error("Invalid wavetable preset level domains.");
+    for(int ch = 0; ch < 6; ++ch) {
+      if(!levels[ch].IsNumber() || !std::isfinite(levels[ch].GetDouble()) || levels[ch].GetDouble() <= 0.)
+        throw std::runtime_error("Invalid wavetable preset level domain.");
+      sourceLevels[ch] = levels[ch].GetDouble();
     }
-    for(int c = 0; c < ControlCount; ++c) values[c] = static_cast<Process::ControlInlet*>(m_inlets[c + 1])->value();
+    // A preset stores every control exactly once.
+    std::array<bool, ControlCount> seen{};
     for(const auto& entry : doc["Controls"].GetArray()) {
       if(!entry.IsArray() || entry.Size() != 2 || !entry[0].IsInt()) throw std::runtime_error("Invalid wavetable preset control entry.");
       int c{}; while(c < ControlCount && portId(c) != entry[0].GetInt()) ++c;
       if(c == ControlCount) throw std::runtime_error("Unknown wavetable preset control.");
+      if(seen[c]) throw std::runtime_error("Duplicate wavetable preset control.");
+      seen[c] = true;
       values[c] = JsonValue{entry[1]}.to<ossia::value>();
       if(c >= ChannelBase && (c - ChannelBase) % ChannelStride == Level) {
         const int ch = (c - ChannelBase) / ChannelStride;
@@ -113,6 +113,8 @@ void ProcessModel::loadPreset(const Process::Preset& preset) {
         values[c] = float(*value * destinationLevels[ch] / sourceLevels[ch]);
       }
     }
+    if(std::find(seen.begin(), seen.end(), false) != seen.end())
+      throw std::runtime_error("Wavetable preset does not store every control.");
     validateValues(values, destinationLevels);
     {
       QScopedValueRollback guard{m_loadingPreset, true};
@@ -143,8 +145,6 @@ void ProcessModel::updateWaveformLevels() {
 }
 void ProcessModel::wireControls() {
   validatePorts();
-  updateAllocationControl(*static_cast<Process::ControlInlet*>(m_inlets[VoiceAssignment + 1]));
-  static_cast<Process::ControlInlet*>(m_inlets[Volume + 1])->setDomain(ossia::make_domain(0.f, MaxVolume));
   updateWaveformLevels();
   for(int c = 0; c < ControlCount; ++c) {
     m_inlets[c + 1]->stableIdentity = true;

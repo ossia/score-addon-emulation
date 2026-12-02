@@ -5,6 +5,7 @@
 #include <score/serialization/JSONValueVisitor.hpp>
 #include <score/serialization/JSONVisitor.hpp>
 #include <QScopedValueRollback>
+#include <algorithm>
 #include <array>
 #include <stdexcept>
 #include <wobjectimpl.h>
@@ -60,7 +61,6 @@ void ProcessModel::restoreControls()
 void ProcessModel::wireControls()
 {
   restoreControls();
-  for(int c = 0; c < ControlCount; ++c) updateControlMetadata(control(*this, c), c);
   for(int c = 0; c < ControlCount; ++c)
     connect(&control(*this, c), &Process::ControlInlet::valueChanged, this,
         [this, c](const ossia::value&) { if(!m_syncing) controlChanged(c); });
@@ -89,9 +89,8 @@ void ProcessModel::loadPreset(const Process::Preset& preset)
 {
   // Parse and validate the entire native control array before changing any port.
   const auto doc = readJson(preset.data);
+  // A preset stores every control exactly once.
   auto next = m_settings;
-  // Presets predating the appended port retain their original Poly64 behavior.
-  next.voiceAllocation = Allocation::Poly;
   std::array<bool, ControlCount> seen{};
   const auto fail = [this] { setEditError(QStringLiteral("Invalid Wurlitzer native preset.")); };
   if(!doc.IsArray()) { fail(); return; }
@@ -111,7 +110,7 @@ void ProcessModel::loadPreset(const Process::Preset& preset)
     if(!setControl(next, c, v)) { fail(); return; }
     seen[c] = true;
   }
-  if(validate(next)) { fail(); return; }
+  if(std::find(seen.begin(), seen.end(), false) != seen.end() || validate(next)) { fail(); return; }
   setEditError({});
   if(next == m_settings) return;
   m_settings = next;

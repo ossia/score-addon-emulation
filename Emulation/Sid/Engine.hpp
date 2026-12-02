@@ -65,7 +65,7 @@ constexpr Patch defaultPatch() noexcept
   p.oscillators[2].cents = 7;
   return p;
 }
-// Little-endian, explicitly versioned semantic fields, never emulator snapshots.
+// Little-endian semantic fields, never emulator snapshots.
 std::vector<uint8_t> encodePatch(const Patch&);
 Patch decodePatch(std::span<const uint8_t>);
 class Engine

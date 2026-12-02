@@ -2,12 +2,6 @@
 #include <Emulation/Volume.hpp>
 #include <Emulation/WaveformInlet.hpp>
 namespace Emulation::Wavetable {
-void updateAllocationControl(Process::ControlInlet& inlet) {
-  if(inlet.name() == QStringLiteral("Assignment")) inlet.setName(QStringLiteral("Voice allocation"));
-  if(auto* combo = qobject_cast<Process::ComboBox*>(&inlet))
-    combo->setAlternatives({{"Mono", 2}, {"Poly", 0}, {"MIDI channel", 1}});
-  inlet.setDescription("Mono plays enabled voices together with last-note priority. Poly allocates enabled voices. MIDI channel maps 1 to 5 on SCC/SCC+ or 1 to 6 on HuC6280; disabled voices and the HuC LFO source are unavailable.");
-}
 std::vector<Process::ControlInlet*> makeControls(QObject* parent) {
   std::vector<Process::ControlInlet*> v(ControlCount); const Settings defaults;
   const auto id = [](int c) { return Id<Process::Port>{portId(c)}; };
@@ -16,8 +10,9 @@ std::vector<Process::ControlInlet*> makeControls(QObject* parent) {
   };
   v[ChipModel] = new Process::ComboBox{{{"SCC", 0}, {"SCC+", 1}, {"HuC6280", 2}}, 0, "Model", id(ChipModel), parent};
   integer(Clock, 100000, 8000000, "Clock Hz");
-  v[VoiceAssignment] = new Process::ComboBox{{}, 0, "Voice allocation", id(VoiceAssignment), parent};
-  updateAllocationControl(*v[VoiceAssignment]);
+  v[VoiceAssignment] = new Process::ComboBox{
+      {{"Mono", 2}, {"Poly", 0}, {"MIDI channel", 1}}, 0, "Voice allocation", id(VoiceAssignment), parent};
+  v[VoiceAssignment]->setDescription("Mono plays enabled voices together with last-note priority. Poly allocates enabled voices. MIDI channel maps 1 to 5 on SCC/SCC+ or 1 to 6 on HuC6280; disabled voices and the HuC LFO source are unavailable.");
   v[Volume] = new Process::FloatSlider{0.f, MaxVolume, 1.f, "Volume", id(Volume), parent};
   integer(Tuning, -2400, 2400, "Tuning cents"); integer(GlobalLeft, 0, 15, "Master left"); integer(GlobalRight, 0, 15, "Master right");
   integer(LfoDepth, 0, 3, "LFO depth"); integer(LfoFrequency, 0, 255, "LFO multiplier"); integer(LfoPeriod, 0, 4095, "LFO channel 2 period");

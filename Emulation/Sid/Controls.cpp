@@ -3,25 +3,15 @@
 #include <Emulation/Volume.hpp>
 namespace Emulation::Sid
 {
-void updateControlMetadata(Process::ControlInlet& inlet, int c)
+namespace
 {
-  const auto rename = [&](const QString& previous, const QString& current) {
-    // Migrate stock serialized names without discarding user-authored port names.
-    if(inlet.name() == previous) inlet.setName(current);
-  };
+void describe(Process::ControlInlet& inlet, int c)
+{
   switch(c)
   {
-    case ChipModel: rename(QStringLiteral("Chip"), QStringLiteral("Chip model")); break;
     case VoiceMode:
-      rename(QStringLiteral("Allocation"), QStringLiteral("Voice allocation"));
-      if(auto* combo = qobject_cast<Process::ComboBox*>(&inlet))
-        combo->setAlternatives({{"Mono", 0}, {"Poly", 1}, {"MIDI channel", 2}});
       inlet.setDescription("Mono plays all three oscillators with last-note priority. Poly allocates three voices. MIDI channel maps channels 1 to 3 to oscillators 1 to 3. The filter and chip volume remain shared.");
       break;
-    case Cutoff: rename(QStringLiteral("Cutoff"), QStringLiteral("Filter cutoff register")); break;
-    case Resonance: rename(QStringLiteral("Resonance"), QStringLiteral("Filter resonance")); break;
-    case FilterCurve: rename(QStringLiteral("Filter curve"), QStringLiteral("Filter calibration")); break;
-    case CombinedStrength: rename(QStringLiteral("Combined waves"), QStringLiteral("Combined waveform strength")); break;
     case BackgroundNoise:
       inlet.setDescription(QStringLiteral("The chip's analog hiss, and released oscillators faintly bleeding through the envelope DAC. Changing it prepares a new chip."));
       break;
@@ -30,19 +20,6 @@ void updateControlMetadata(Process::ControlInlet& inlet, int c)
   if(c < OscillatorBase || c >= OscillatorEnd) return;
   const int oscillator = (c - OscillatorBase) / OscillatorFieldCount;
   const auto field = OscillatorField((c - OscillatorBase) % OscillatorFieldCount);
-  const auto name = [oscillator](const char* text) {
-    return QStringLiteral("Osc %1 %2").arg(oscillator + 1).arg(QString::fromLatin1(text));
-  };
-  switch(field)
-  {
-    case Attack: rename(name("attack"), name("attack rate")); break;
-    case Decay: rename(name("decay"), name("decay rate")); break;
-    case Sustain: rename(name("sustain"), name("sustain level")); break;
-    case Release: rename(name("release"), name("release rate")); break;
-    case FilterRoute: rename(name("filter"), name("filter routing")); break;
-    default: break;
-  }
-  if(!inlet.description().isEmpty()) return;
   if(field == Attack || field == Decay || field == Release)
     inlet.setDescription(QStringLiteral("SID envelope rate code: 0 fastest, 15 slowest; not milliseconds."));
   else if(field == Sustain)
@@ -51,12 +28,6 @@ void updateControlMetadata(Process::ControlInlet& inlet, int c)
     inlet.setDescription(QStringLiteral("Osc %1 to Osc %2%3").arg((oscillator + 2) % 3 + 1)
         .arg(oscillator + 1).arg(field == Ring ? QStringLiteral(" (triangle ring modulation)") : QStringLiteral(" (hard sync)")));
 }
-Process::ControlInlet* makeBackgroundNoiseControl(QObject* parent)
-{
-  auto* inlet = new Process::Toggle{defaultPatch().backgroundNoise, QStringLiteral("Background noise"),
-      Id<Process::Port>{BackgroundNoise + 1}, parent};
-  updateControlMetadata(*inlet, BackgroundNoise);
-  return inlet;
 }
 std::vector<Process::ControlInlet*> makeControls(QObject* parent)
 {
@@ -70,15 +41,15 @@ std::vector<Process::ControlInlet*> makeControls(QObject* parent)
     v[c] = new Process::Toggle{bool(controlValue(p, c)), name, id(c), parent};
   };
   v[ChipModel] = new Process::ComboBox{{{QStringLiteral("MOS 6581"), 0}, {QStringLiteral("CSG 8580"), 1}}, 0,
-      QStringLiteral("Chip"), id(ChipModel), parent};
+      QStringLiteral("Chip model"), id(ChipModel), parent};
   v[ClockType] = new Process::ComboBox{{{QStringLiteral("PAL"), 0}, {QStringLiteral("NTSC"), 1}}, 0,
       QStringLiteral("Clock"), id(ClockType), parent};
-  v[VoiceMode] = new Process::ComboBox{{}, 0, QStringLiteral("Voice allocation"), id(VoiceMode), parent};
-  updateControlMetadata(*v[VoiceMode], VoiceMode);
-  integer(FilterCurve, 0, 100, QStringLiteral("Filter curve"));
+  v[VoiceMode] = new Process::ComboBox{{{QStringLiteral("Mono"), 0}, {QStringLiteral("Poly"), 1},
+      {QStringLiteral("MIDI channel"), 2}}, 0, QStringLiteral("Voice allocation"), id(VoiceMode), parent};
+  integer(FilterCurve, 0, 100, QStringLiteral("Filter calibration"));
   v[Volume] = new Process::FloatSlider{0.f, MaxVolume, 1.f, QStringLiteral("Volume"), id(Volume), parent};
-  integer(Cutoff, 0, 2047, QStringLiteral("Cutoff"));
-  integer(Resonance, 0, 15, QStringLiteral("Resonance"));
+  integer(Cutoff, 0, 2047, QStringLiteral("Filter cutoff register"));
+  integer(Resonance, 0, 15, QStringLiteral("Filter resonance"));
   v[FilterMode] = new Process::ComboBox{{{QStringLiteral("Off"), 0}, {QStringLiteral("Low pass"), 1},
       {QStringLiteral("Band pass"), 2}, {QStringLiteral("LP + BP"), 3}, {QStringLiteral("High pass"), 4},
       {QStringLiteral("Notch"), 5}, {QStringLiteral("BP + HP"), 6}, {QStringLiteral("LP + BP + HP"), 7}}, 1,
@@ -86,7 +57,7 @@ std::vector<Process::ControlInlet*> makeControls(QObject* parent)
   integer(ChipVolume, 0, 15, QStringLiteral("Chip volume"));
   toggle(Voice3Off, QStringLiteral("Voice 3 direct off"));
   v[CombinedStrength] = new Process::ComboBox{{{QStringLiteral("Average"), 0}, {QStringLiteral("Weak"), 1},
-      {QStringLiteral("Strong"), 2}}, 0, QStringLiteral("Combined waves"), id(CombinedStrength), parent};
+      {QStringLiteral("Strong"), 2}}, 0, QStringLiteral("Combined waveform strength"), id(CombinedStrength), parent};
   for(int o = 0; o < 3; ++o)
   {
     const auto c = [o](OscillatorField f) { return oscillatorControl(o, f); };
@@ -101,12 +72,13 @@ std::vector<Process::ControlInlet*> makeControls(QObject* parent)
         {QStringLiteral("All"), 15}}, 2, name("wave"), id(c(Waveform)), parent};
     integer(c(PulseWidth), 0, 4095, name("pulse width"));
     toggle(c(Sync), name("sync")); toggle(c(Ring), name("ring"));
-    integer(c(Attack), 0, 15, name("attack")); integer(c(Decay), 0, 15, name("decay"));
-    integer(c(Sustain), 0, 15, name("sustain")); integer(c(Release), 0, 15, name("release"));
+    integer(c(Attack), 0, 15, name("attack rate")); integer(c(Decay), 0, 15, name("decay rate"));
+    integer(c(Sustain), 0, 15, name("sustain level")); integer(c(Release), 0, 15, name("release rate"));
     integer(c(Semitones), -48, 48, name("semitones")); integer(c(Cents), -100, 100, name("cents"));
-    toggle(c(FilterRoute), name("filter"));
+    toggle(c(FilterRoute), name("filter routing"));
   }
-  v[BackgroundNoise] = makeBackgroundNoiseControl(parent);
+  toggle(BackgroundNoise, QStringLiteral("Background noise"));
+  for(int c = 0; c < ControlCount; ++c) describe(*v[c], c);
   return v;
 }
 }

@@ -37,7 +37,7 @@ public:
   void errorChanged() E_SIGNAL(SCORE_ADDON_EMULATION_EXPORT, errorChanged)
 private:
   void wireControls();
-  void migrateControls();
+  void restoreRomControls();
   void setParameterError(QString);
   void refreshCompatibility();
   void syncControls();

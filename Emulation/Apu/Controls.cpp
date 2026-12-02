@@ -5,8 +5,10 @@
 namespace Emulation::Apu {
 namespace {
 Process::ComboBox* routingControl(QObject* parent) {
-  return new Process::ComboBox{{{"Mono",0},{"MIDI channel",1},{"Layer",2}},
+  auto* inlet=new Process::ComboBox{{{"Mono",0},{"MIDI channel",1},{"Layer",2}},
     0,"Voice allocation",Id<Process::Port>{Routing+1},parent};
+  inlet->setDescription(QStringLiteral("Mono plays the selected Sound from MIDI channel 1. MIDI channel maps channels 1 to 5 (NES: pulse 1, pulse 2, triangle, noise, DMC) or 1 to 4 (Game Boy: pulse 1, pulse 2, wave, noise) to separate monophonic hardware roles. Layer plays every role whose In layer is on together from MIDI channel 1, each with its own settings. Noise keeps its own period and the DMC its own sample in every allocation. Each uses last-note priority and held-note fallback with the original velocity. Poly is unavailable: these hardware roles are not interchangeable voices. Sustain and pitch bend belong to the input MIDI channel."));
+  return inlet;
 }
 Process::ComboBox* soundControl(QObject* parent) {
   return new Process::ComboBox{{{"Pulse 1",0},{"Pulse 2",1},{"Triangle",2},{"Noise",3},{"DMC",4}},
@@ -37,16 +39,9 @@ QString controlLabel(Model model,int c) {
 }
 void updateControlMetadata(Process::ControlInlet& inlet,Model model,int c) {
   const auto rename = [&](const QString& previous, const QString& current) {
-    // Only migrate known stock names; preserve authored port names.
+    // Follow the model's role names; preserve authored port names.
     if(inlet.name()==previous)inlet.setName(current);
   };
-  if(c==Volume)inlet.setDomain(ossia::make_domain(0.f,MaxVolume));
-  if(c==Routing) {
-    rename(QStringLiteral("Routing"),QStringLiteral("Voice allocation"));
-    if(auto* combo=qobject_cast<Process::ComboBox*>(&inlet))
-      combo->setAlternatives({{"Mono",0},{"MIDI channel",1},{"Layer",2}});
-    inlet.setDescription(QStringLiteral("Mono plays the selected Sound from MIDI channel 1. MIDI channel maps channels 1 to 5 (NES: pulse 1, pulse 2, triangle, noise, DMC) or 1 to 4 (Game Boy: pulse 1, pulse 2, wave, noise) to separate monophonic hardware roles. Layer plays every role whose In layer is on together from MIDI channel 1, each with its own settings. Noise keeps its own period and the DMC its own sample in every allocation. Each uses last-note priority and held-note fallback with the original velocity. Poly is unavailable: these hardware roles are not interchangeable voices. Sustain and pitch bend belong to the input MIDI channel."));
-  }
   if(c==Sound) {
     if(auto* combo=qobject_cast<Process::ComboBox*>(&inlet)) {
       std::vector<std::pair<QString,ossia::value>> choices{
@@ -60,7 +55,6 @@ void updateControlMetadata(Process::ControlInlet& inlet,Model model,int c) {
     const int role=c-LayerBase;
     for(const auto previousModel : {Model::NesNtsc,Model::Dmg})
       rename(roleName(previousModel,role)+QStringLiteral(": In layer"),roleName(model,role)+QStringLiteral(": In layer"));
-    inlet.setDescription(QStringLiteral("Layer voice allocation plays this role with every note from MIDI channel 1."));
   }
   if(c>=RoleBase&&c<RoleEnd) {
     const int role=(c-RoleBase)/RoleFieldCount,field=(c-RoleBase)%RoleFieldCount;
@@ -69,9 +63,7 @@ void updateControlMetadata(Process::ControlInlet& inlet,Model model,int c) {
     for(const auto previousModel : {Model::NesNtsc,Model::Dmg}) {
       const auto previousRole=role==2
           ?(gameBoy(previousModel)?QStringLiteral("Wave"):QStringLiteral("Triangle")):roleName;
-      const auto label=controlLabel(previousModel,c);
-      rename(previousRole+QStringLiteral(" \u00b7 ")+label,name);
-      rename(previousRole+QStringLiteral(": ")+label,name);
+      rename(previousRole+QStringLiteral(": ")+controlLabel(previousModel,c),name);
     }
     if(field==Length)inlet.setDescription(gameBoy(model)
       ?QStringLiteral("Native length-counter preload; ticks remaining = %1 - preload.").arg(role==2?256:64)
@@ -85,31 +77,15 @@ void updateControlMetadata(Process::ControlInlet& inlet,Model model,int c) {
     if(qobject_cast<Process::IntSlider*>(&inlet))
       inlet.setDomain(ossia::make_domain(0,scalarMaximum(model,c)));
   }
-  if(c==Clock) {
-    rename(QStringLiteral("Clock"),QStringLiteral("Clock override (Hz; 0=Auto)"));
-    rename(QStringLiteral("Clock Hz (0=Auto)"),QStringLiteral("Clock override (Hz; 0=Auto)"));
+  if(c==Clock)
     inlet.setDescription(QStringLiteral("0 = automatic model clock (%1 Hz). Explicit overrides: 100000 to 20000000 Hz.").arg(defaultClock(model)));
-  }
-  if(c==DmcFile) {
-    rename(QStringLiteral("Import DMC"),QStringLiteral("DMC: Import raw data"));
-    rename(QStringLiteral("DMC \u00b7 Import raw data"),QStringLiteral("DMC: Import raw data"));
-  }
-  if(c>=DmcAddress&&c<=DmcLoop) {
-    auto previous=controlLabel(model,c);
-    previous.replace(QChar('*'),QChar(0x00d7));
-    rename(QStringLiteral("DMC \u00b7 ")+previous,QStringLiteral("DMC: ")+controlLabel(model,c));
-  }
-  if(c==DmcAddress)inlet.setDescription(QStringLiteral("Start address = $C000 + register * 64 bytes."));
-  if(c==DmcLength)inlet.setDescription(QStringLiteral("Sample length = register * 16 + 1 bytes."));
-  if(c==Wave) {
-    rename(QStringLiteral("Wave"),QStringLiteral("Wave: Shape"));
-    rename(QStringLiteral("Wave \u00b7 Shape"),QStringLiteral("Wave: Shape"));
-  }
 }
 Process::ControlInlet* makeLayerControl(int role,QObject* parent) {
   const Settings s;
-  return new Process::Toggle{s.roles[role].layer,roleName(s.model,role)+QStringLiteral(": In layer"),
+  auto* inlet=new Process::Toggle{s.roles[role].layer,roleName(s.model,role)+QStringLiteral(": In layer"),
     Id<Process::Port>{layerControl(role)+1},parent};
+  inlet->setDescription(QStringLiteral("Layer voice allocation plays this role with every note from MIDI channel 1."));
+  return inlet;
 }
 std::vector<Process::ControlInlet*> makeControls(QObject* parent) {
   std::vector<Process::ControlInlet*> v(ControlCount); const Settings s;
@@ -117,14 +93,13 @@ std::vector<Process::ControlInlet*> makeControls(QObject* parent) {
   const auto integer=[&](int c,int lo,int hi,const char* name){v[c]=new Process::IntSlider{lo,hi,int(controlValue(s,c)),QString::fromUtf8(name),id(c),parent};};
   const auto toggle=[&](int c,const char* name){v[c]=new Process::Toggle{bool(controlValue(s,c)),QString::fromUtf8(name),id(c),parent};};
   v[ChipModel]=new Process::ComboBox{{{"NES NTSC",0},{"NES PAL",1},{"Game Boy DMG",2},{"Game Boy Color",3}},0,"Model",id(ChipModel),parent};
-  integer(Clock,0,20000000,"Clock");
+  integer(Clock,0,20000000,"Clock override (Hz; 0=Auto)");
   v[Volume]=new Process::FloatSlider{0.f,MaxVolume,float(s.volume),"Volume",id(Volume),parent};
-  v[DmcFile]=new Process::FileChooser{QString{},QStringLiteral("Raw DMC (*.dmc *.bin);;All files (*)"),QStringLiteral("Import DMC"),id(DmcFile),parent};
+  v[DmcFile]=new Process::FileChooser{QString{},QStringLiteral("Raw DMC (*.dmc *.bin);;All files (*)"),QStringLiteral("DMC: Import raw data"),id(DmcFile),parent};
   v[Wave]=makeWaveformInlet(Waveform::triangle(),16,QStringLiteral("Wave: Shape"),id(Wave),parent);
   integer(DmcAddress,0,255,"DMC: Address *64"); integer(DmcLength,0,255,"DMC: Length *16 +1");
   integer(DmcLevel,0,127,"DMC: DAC level");toggle(DmcLoop,"DMC: Loop");
   v[Routing]=routingControl(parent);v[Sound]=soundControl(parent);
-  v[DmcFile]->setName(QStringLiteral("DMC: Import raw data"));
   v[DmcAddress]->setDescription(QStringLiteral("Start address = $C000 + register * 64 bytes."));
   v[DmcLength]->setDescription(QStringLiteral("Sample length = register * 16 + 1 bytes."));
   for(int r=0;r<5;++r) {

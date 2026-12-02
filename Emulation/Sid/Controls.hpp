@@ -6,6 +6,4 @@
 namespace Emulation::Sid
 {
 std::vector<Process::ControlInlet*> makeControls(QObject*);
-Process::ControlInlet* makeBackgroundNoiseControl(QObject*);
-void updateControlMetadata(Process::ControlInlet&, int);
 }

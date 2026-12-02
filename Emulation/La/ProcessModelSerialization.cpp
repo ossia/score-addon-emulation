@@ -40,27 +40,25 @@ struct SerializablePorts
 
 template<> void DataStreamReader::read(const Emulation::La::ProcessModel& p)
 {
-  m_stream << quint32{1} << QStringLiteral("munt") << p.patchData();
+  m_stream << QStringLiteral("munt") << p.patchData();
   const SerializablePorts ports{p};
   readPorts(*this, ports.inlets, p.m_outlets);
   insertDelimiter();
 }
 template<> void DataStreamWriter::write(Emulation::La::ProcessModel& p)
 {
-  quint32 schema{};
   QString backend;
   QByteArray data;
-  m_stream >> schema >> backend >> data;
-  if(schema != 1 || backend != QStringLiteral("munt"))
-    throw std::runtime_error("Unsupported LA process schema or backend.");
+  m_stream >> backend >> data;
+  if(backend != QStringLiteral("munt"))
+    throw std::runtime_error("Unsupported LA backend.");
   p.restorePatch(data);
   writePorts(*this, components.interfaces<Process::PortFactoryList>(), p.m_inlets, p.m_outlets, &p);
   checkDelimiter();
-  p.migrateControls();
+  p.restoreRomControls();
 }
 template<> void JSONReader::read(const Emulation::La::ProcessModel& p)
 {
-  obj["Schema"] = 1;
   obj["Backend"] = QStringLiteral("munt");
   obj["Patch"] = QString::fromLatin1(p.patchData().toBase64());
   const SerializablePorts ports{p};
@@ -68,12 +66,11 @@ template<> void JSONReader::read(const Emulation::La::ProcessModel& p)
 }
 template<> void JSONWriter::write(Emulation::La::ProcessModel& p)
 {
-  const auto schema = obj.tryGet("Schema");
   const auto backend = obj.tryGet("Backend");
   const auto patch = obj.tryGet("Patch");
-  if(!schema || schema->toInt() != 1 || !backend || backend->toString() != QStringLiteral("munt") || !patch)
-    throw std::runtime_error("Unsupported LA process schema or backend.");
+  if(!backend || backend->toString() != QStringLiteral("munt") || !patch)
+    throw std::runtime_error("Unsupported LA backend.");
   p.restorePatch(QByteArray::fromBase64(patch->toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors));
   writePorts(*this, components.interfaces<Process::PortFactoryList>(), p.m_inlets, p.m_outlets, &p);
-  p.migrateControls();
+  p.restoreRomControls();
 }

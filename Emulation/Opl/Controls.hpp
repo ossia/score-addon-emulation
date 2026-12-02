@@ -52,9 +52,5 @@ inline std::optional<Address> instrumentAddress(const Bank* bank, int index) noe
 }
 SCORE_ADDON_EMULATION_EXPORT int instrumentControlValue(const ADL_Instrument&, int control) noexcept;
 void setInstrumentControl(ADL_Instrument&, int control, int value) noexcept;
-Process::ControlInlet* makeVolumeControl(QObject* parent);
-Process::ControlInlet* makeInstrumentIndexControl(QObject* parent);
-Process::ControlInlet* makeAllocationControl(QObject* parent);
-Process::ControlInlet* makeDrumChannelsControl(QObject* parent);
 std::vector<Process::ControlInlet*> makeControls(QObject* parent);
 }

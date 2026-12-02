@@ -18,6 +18,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Project.hpp>
+#include "PresetLibrary.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -45,7 +46,7 @@ ossia::token_request tokenFor(const ossia::execution_state& state)
   token.start_sample = 0; token.length_sample = state.bufferSize; return token;
 }
 }
-TEST_CASE("PSG gain domains migrate without rescaling saved values and presets", "[emulation][psg][document][preset]")
+TEST_CASE("PSG gain round-trips its value and domain without rescaling", "[emulation][psg][document][preset]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx); REQUIRE(doc);
@@ -54,7 +55,6 @@ TEST_CASE("PSG gain domains migrate without rescaling saved values and presets",
     for(float gain : {0.f, .375f, 1.f, 4.5f, Emulation::MaxVolume}) {
       CAPTURE(gain);
       control(model, Volume).setValue(gain); control(model, Volume).setInit(.625f);
-      control(model, Volume).setDomain(ossia::make_domain(0.f, gain <= 1.f ? 1.f : Emulation::MaxVolume));
       REQUIRE(model.settings().volume == gain);
       const auto json = toValue(score::marshall<JSONObject>(*base));
       JSONObject::Deserializer reader{json}; ProcessModel restored{reader, nullptr};
@@ -91,8 +91,7 @@ TEST_CASE("PSG gain domains migrate without rescaling saved values and presets",
       }
       for(float invalid : {-1.f, Emulation::MaxVolume + 1.f}) {
         auto rejected = preset;
-        rejected.data = "[[" + QByteArray::number(Volume + 1) + ", {\"Float\":"
-            + QByteArray::number(invalid) + "}]]";
+        rejected.data = Emulation::Test::withControl(preset.data, Volume + 1, invalid);
         restored.loadPreset(rejected);
         CHECK(restored.settings().volume == gain); CHECK_FALSE(restored.error().isEmpty());
       }
@@ -137,7 +136,7 @@ TEST_CASE("PSG native preset commands recall chip architectures and undo all con
     control(model, Volume).setValue(.25f);
     const auto original = model.settings();
     const auto checkState = [&](const Settings& expected) {
-      CHECK(model.error().isEmpty());
+      CHECK(model.error().toStdString() == "");
       const auto actual = model.settings();
       for(int c = 0; c < ControlCount; ++c) {
         CAPTURE(c);
@@ -345,7 +344,7 @@ TEST_CASE("PSG preset recall publishes one valid sound and rejects partial inval
     CHECK(publications == 1);
     CHECK(model.error().isEmpty());
     auto invalid = source.savePreset();
-    invalid.data = R"([[2,{"Int":0}]])";
+    invalid.data = Emulation::Test::withControl(invalid.data, Clock + 1, 0);
     model.loadPreset(invalid);
     CHECK(publications == 1);
     CHECK_FALSE(model.error().isEmpty());
@@ -412,9 +411,15 @@ TEST_CASE("PSG envelope ownership switches atomically and retains AY routing thr
       CHECK(model.settings().channels[0].hardwareEnvelope);
       CHECK(model.settings().envelopePeriod == native.envelopePeriod);
     }
-    auto legacy = model.savePreset();
-    legacy.data = R"([[12,{"Bool":true}],[20,{"Bool":true}]])";
-    model.loadPreset(legacy);
+    // A preset that leaves the envelope source out is rejected.
+    auto preset = model.savePreset();
+    auto rejected = preset;
+    rejected.data = Emulation::Test::withControl(preset.data, SoftwareEnvelope + 1);
+    model.loadPreset(rejected);
+    CHECK_FALSE(model.error().isEmpty());
+    CHECK(model.settings().softwareEnvelope);
+    model.loadPreset(preset);
+    CHECK(model.error().isEmpty());
     CHECK(validate(model.settings()) == nullptr);
     auto json = toValue(score::marshall<JSONObject>(*base));
     JSONObject::Deserializer reader{json}; ProcessModel restored{reader, nullptr};
@@ -452,49 +457,6 @@ TEST_CASE("PSG rejected live values never publish or save and edits preserve eng
   });
 }
 
-TEST_CASE("PSG schema one toggle migrates its identity and conflicting authored routing", "[emulation][psg][document][migration]")
-{
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
-    auto* doc = score::test::new_document(ctx); REQUIRE(doc);
-    auto* base = score::test::add_process(*doc, QString::fromLatin1(uuid), {}); REQUIRE(base);
-    auto& model = static_cast<ProcessModel&>(*base);
-    control(model, channelControl(1, HardwareEnvelope)).setValue(true);
-    Process::Toggle legacy{true, QStringLiteral("Software ADSR"), Id<Process::Port>{SoftwareEnvelope + 1}, nullptr};
-    legacy.setExposed(QStringLiteral("envelope-owner"));
-    legacy.setDescription(QStringLiteral("Authored source")); legacy.setScriptable(true);
-    legacy.setAddress(State::AddressAccessor{State::Address{QStringLiteral("synth"), QStringList{QStringLiteral("adsr")}}});
-    const auto checkMigration = [&](ProcessModel& restored) {
-      auto& inlet = control(restored, SoftwareEnvelope);
-      CHECK(inlet.id() == legacy.id());
-      CHECK(inlet.address() == legacy.address());
-      CHECK(inlet.exposed() == legacy.exposed());
-      CHECK(inlet.description() == legacy.description());
-      CHECK(inlet.scriptable() == legacy.scriptable());
-      CHECK(restored.settings().softwareEnvelope);
-      CHECK(restored.settings().channels[1].hardwareEnvelope);
-      CHECK(validate(restored.settings()) == nullptr);
-      CHECK(qobject_cast<Process::ComboBox*>(&inlet) != nullptr);
-      control(restored, SoftwareEnvelope).setValue(0);
-      CHECK_FALSE(restored.settings().softwareEnvelope);
-      CHECK(restored.settings().channels[1].hardwareEnvelope);
-    };
-    auto json = toValue(score::marshall<JSONObject>(*base));
-    json["Schema"].SetInt(1);
-    auto port = toValue(score::marshall<JSONObject>(static_cast<const Process::Inlet&>(legacy)));
-    json["Inlets"][SoftwareEnvelope + 1].CopyFrom(port, json.GetAllocator());
-    JSONObject::Deserializer reader{json}; ProcessModel restored{reader, nullptr};
-    checkMigration(restored);
-    auto ports = model.inlets(); ports[SoftwareEnvelope + 1] = &legacy;
-    QByteArray binary; DataStream::Serializer writer{&binary};
-    TSerializer<DataStream, score::Entity<Process::ProcessModel>>::readFrom(writer, model);
-    writer.read(static_cast<const Process::ProcessModel&>(model));
-    writer.m_stream << quint32{1} << QStringLiteral("emu2149+nuked-psg") << QStringLiteral("AY-3-8910");
-    readPorts(writer, ports, model.outlets()); writer.insertDelimiter();
-    DataStream::Deserializer binaryReader{binary}; ProcessModel binaryRestored{binaryReader, nullptr};
-    checkMigration(binaryRestored);
-  });
-}
-
 TEST_CASE("PSG executor clears rejected MIDI diagnostics when valid channel events recover", "[emulation][psg][execution]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
@@ -519,37 +481,5 @@ TEST_CASE("PSG executor clears rejected MIDI diagnostics when valid channel even
     node.midi->data.messages.clear();
     node.midi->data.messages.push_back(libremidi::from_midi1::note_on(0, 60, 127));
     run(); CHECK(node.error() == nullptr); CHECK(retained->activeVoices() == 1);
-  });
-}
-
-TEST_CASE("PSG legacy allocation selectors gain mono without changing saved routing", "[emulation][psg][document][allocation]")
-{
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
-    auto* doc = score::test::new_document(ctx); REQUIRE(doc);
-    auto* base = score::test::add_process(*doc, QString::fromLatin1(uuid), {}); REQUIRE(base);
-    auto& model = static_cast<ProcessModel&>(*base);
-    auto& selector = static_cast<Process::ComboBox&>(control(model, VoiceAssignment));
-    selector.setAlternatives({{"Poly", 0}, {"Fixed", 1}});
-    selector.setValue(1); selector.setInit(1);
-    const auto json = toValue(score::marshall<JSONObject>(*base));
-    JSONObject::Deserializer reader{json}; ProcessModel restored{reader, nullptr};
-    QByteArray bytes; DataStream::Serializer writer{&bytes};
-    TSerializer<DataStream, score::Entity<Process::ProcessModel>>::readFrom(writer, model);
-    writer.read(static_cast<const Process::ProcessModel&>(model)); writer.read(model);
-    DataStream::Deserializer binaryReader{bytes}; ProcessModel binary{binaryReader, nullptr};
-    for(auto* copy : {&restored, &binary}) {
-      REQUIRE(copy->settings().assignment == Assignment::Fixed);
-      auto& mode = static_cast<Process::ComboBox&>(control(*copy, VoiceAssignment));
-      const auto mono = std::find_if(mode.alternatives.begin(), mode.alternatives.end(),
-          [](const auto& choice) { return choice.second == ossia::value{int(Assignment::Mono)}; });
-      REQUIRE(mono != mode.alternatives.end());
-      mode.setValue(mono->second);
-      REQUIRE(copy->settings().assignment == Assignment::Mono);
-      const auto preset = copy->savePreset();
-      mode.setValue(0); copy->loadPreset(preset);
-      Engine engine{48000., copy->settings()};
-      const std::array<uint8_t, 3> note{0x90, 60, 100}; engine.midi(note);
-      CHECK(engine.activeVoices() == 3);
-    }
   });
 }

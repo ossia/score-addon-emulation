@@ -26,7 +26,7 @@ const char* validate(const DmcData& d) noexcept {
 }
 const char* validate(const Settings& s) noexcept {
   if(!in(int(s.model),0,3)) return "Unknown Console APU model.";
-  if(!in(int(s.routing),0,1)) return "Unknown APU MIDI routing mode.";
+  if(!in(int(s.routing),0,2)) return "Unknown APU MIDI routing mode.";
   if(!in(int(s.sound),0,nes(s.model)?4:3)
       ||!in(int(s.inactiveSound),0,nes(s.model)?3:4))
     return "APU sound must name an available role in its architecture.";
@@ -179,7 +179,17 @@ struct Engine::Impl {
     else gbParameters(i);
     pitch(i,true);
   }
-  void start(int i,int channel,int note,int velocity) noexcept {
+  // Roles are addressed as a bit mask: one role in Mono and MIDI channel
+  // allocation, every layered role in Layer. They share one note line.
+  template<typename F> static void each(int roles,F&& f) noexcept {
+    for(int i=0;i<5;++i) if(roles&(1<<i)) f(i);
+  }
+  int layered() const noexcept {
+    int roles{};
+    for(int i=0;i<(nes(state.model)?5:4);++i) if(state.roles[i].layer) roles|=1<<i;
+    return roles;
+  }
+  void start(int roles,int channel,int note,int velocity) noexcept {
     auto& count=held[channel][note];
     auto& c=channels[channel];
     if(count==std::numeric_limits<uint16_t>::max()
@@ -188,7 +198,7 @@ struct Engine::Impl {
     }
     ++count;
     c.notes[note]={++c.order,velocity,false};
-    play(i,channel,note);
+    each(roles,[&](int i){play(i,channel,note);});
   }
   void stop(int i) noexcept {
     owners[i].note=-1;
@@ -203,24 +213,25 @@ struct Engine::Impl {
     if(latest==owners[i].note)return;
     if(latest<0)stop(i);else play(i,channel,latest);
   }
-  void release(int i,int channel,int note) noexcept {
+  void release(int roles,int channel,int note) noexcept {
     auto& c=channels[channel];
     auto& n=c.notes[note];
     if(held[channel][note]||!n.order)return;
     if(c.pedal)n.released=true;
-    else { n={}; if(owners[i].note==note)resume(i,channel); }
+    else { n={}; each(roles,[&](int i){if(owners[i].note==note)resume(i,channel);}); }
   }
-  void controller(int i,int channel,int number,int value) noexcept {
+  void controller(int roles,int channel,int number,int value) noexcept {
     auto& c=channels[channel];
     if(number==64||number==121) {
-      const int previous=i>=0?owners[i].note:-1;
+      std::array<int,5> previous;
+      for(int i=0;i<5;++i)previous[i]=owners[i].note;
       c.pedal=number==64&&value>=64;
       if(number==121)c.bend=0;
       if(!c.pedal) {
         for(auto& n:c.notes)if(n.released)n={};
-        if(previous>=0&&!c.notes[previous].order)resume(i,channel);
+        each(roles,[&](int i){if(previous[i]>=0&&!c.notes[previous[i]].order)resume(i,channel);});
       }
-      if(number==121&&i>=0&&i<3&&owners[i].note==previous)pitch(i,false);
+      if(number==121)each(roles,[&](int i){if(i<3&&owners[i].note==previous[i])pitch(i,false);});
     } else if(number==120||number==123) {
       // Cancel musical ownership, not the FIFO lifetimes still owed by the
       // input device. A subsequent retrigger must survive those old note-offs.
@@ -228,7 +239,7 @@ struct Engine::Impl {
         for(auto& n:c.notes)if(n.order)n.released=true;
       } else {
         c.notes={};
-        if(i>=0)stop(i);
+        each(roles,[&](int i){stop(i);});
       }
     }
   }
@@ -275,8 +286,11 @@ bool Engine::configure(const Settings& s) noexcept {
     p.failure="APU model or clock changes require off-thread preparation."; return false;
   }
   const auto oldRoles=p.state.roles;
+  bool membership{};
+  for(int i=0;i<5;++i)membership|=s.roles[i].layer!=oldRoles[i].layer;
   if(s.routing!=p.state.routing
-      ||(s.routing==RoutingMode::Instrument&&s.sound!=p.state.sound)) {
+      ||(s.routing==RoutingMode::Instrument&&s.sound!=p.state.sound)
+      ||(s.routing==RoutingMode::Layer&&membership)) {
     // Stop the old musical ownership without losing source-channel controllers
     // or FIFO note-off debt. Old held notes must not become fallback candidates.
     p.reset(false);
@@ -308,7 +322,7 @@ void Engine::midi(std::span<const uint8_t> bytes) noexcept {
   const int length=(kind==0xc0||kind==0xd0)?2:3;
   if(int(bytes.size())<length||bytes[1]>127||(length==3&&bytes[2]>127)) { p.midiFailure="Malformed APU MIDI message."; return; }
   const int a=bytes[1],b=length==3?bytes[2]:0;
-  static constexpr const char* unrouted="APU Mono accepts channel 1; MIDI channel allocation addresses the model's physical roles.";
+  static constexpr const char* unrouted="APU Mono and Layer accept channel 1; MIDI channel allocation addresses the model's physical roles.";
   if(ch>=int(p.held.size())) {
     // No routing mode ever plays these channels: they owe no note-offs and
     // keep no controller state.
@@ -317,22 +331,25 @@ void Engine::midi(std::span<const uint8_t> bytes) noexcept {
   const bool noteOff=kind==0x80||(kind==0x90&&!b);
   const bool owed=noteOff&&p.held[ch][a];
   if(owed)--p.held[ch][a];
-  const bool instrument=p.state.routing==RoutingMode::Instrument;
-  const int role=instrument?int(p.state.sound):ch;
-  if((instrument&&ch!=0)||role>=(nes(p.state.model)?5:4)) {
+  const auto routing=p.state.routing;
+  const bool line=routing!=RoutingMode::NativeMidi;
+  const int role=routing==RoutingMode::Instrument?int(p.state.sound):ch;
+  if((line&&ch!=0)||(!line&&role>=(nes(p.state.model)?5:4))) {
     // Cleanup from a former native route must drain its debt even when that
     // input channel is no longer a musical route. Only a dropped note is
     // worth reporting.
-    if(kind==0xb0)p.controller(-1,ch,a,b);
+    if(kind==0xb0)p.controller(0,ch,a,b);
     else if(kind==0xe0)p.channels[ch].bend=(a|(b<<7))-8192;
     p.midiFailure=kind==0x90&&b?unrouted:nullptr;
     return;
   }
-  p.midiFailure=nullptr;
-  if(kind==0x90&&b) p.start(role,ch,a,b);
-  else if(noteOff&&owed) p.release(role,ch,a);
-  else if(kind==0xe0) { p.channels[ch].bend=(a|(b<<7))-8192; if(role<3) p.pitch(role,false); }
-  else if(kind==0xb0) p.controller(role,ch,a,b);
+  const int roles=routing==RoutingMode::Layer?p.layered():1<<role;
+  // An empty layer still owns its notes, so enabling a role later stays FIFO-correct.
+  p.midiFailure=kind==0x90&&b&&!roles?"APU Layer has no role in the layer.":nullptr;
+  if(kind==0x90&&b) p.start(roles,ch,a,b);
+  else if(noteOff&&owed) p.release(roles,ch,a);
+  else if(kind==0xe0) { p.channels[ch].bend=(a|(b<<7))-8192; Impl::each(roles,[&](int i){if(i<3)p.pitch(i,false);}); }
+  else if(kind==0xb0) p.controller(roles,ch,a,b);
 }
 void Engine::render(double* left,double* right,int frames) noexcept {
   auto& p=*impl;

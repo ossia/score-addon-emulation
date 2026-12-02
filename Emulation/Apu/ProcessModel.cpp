@@ -102,7 +102,7 @@ QByteArray ProcessModel::stateData() const {
     for(int r=0;r<5;++r) {QJsonObject role;for(int f=0;f<RoleFieldCount;++f) {
       const auto v=controlValue(settings,roleControl(r,RoleField(f)));
       if(booleanField(f))role[roleKeys[f]]=bool(v);else role[roleKeys[f]]=v;
-    }result.append(role);}
+    }role["Layer"]=bank[r].layer;result.append(role);}
     return result;
   };
   const bool gb=gameBoy(m_settings.model);
@@ -124,7 +124,12 @@ void ProcessModel::restoreState(const QByteArray& data) {
     if(!value.isArray()||value.toArray().size()!=5)throw std::runtime_error("APU state needs five role records per architecture.");
     const auto roles=value.toArray();
     for(int r=0;r<5;++r) {if(!roles[r].isObject())throw std::runtime_error("Invalid APU role.");for(int f=0;f<RoleFieldCount;++f)
-      if(!setScalar(next,roleControl(r,RoleField(f)),number(roles[r].toObject(),roleKeys[f],booleanField(f))))throw std::runtime_error("Invalid APU role field.");}
+      if(!setScalar(next,roleControl(r,RoleField(f)),number(roles[r].toObject(),roleKeys[f],booleanField(f))))throw std::runtime_error("Invalid APU role field.");
+      // A role without the field keeps its default membership, as the
+      // library presets authored before Layer allocation do.
+      if(roles[r].toObject().contains(QStringLiteral("Layer"))
+          &&!setScalar(next,layerControl(r),number(roles[r].toObject(),"Layer",true)))
+        throw std::runtime_error("Invalid APU layer membership.");}
   };
   const auto model=next.model;
   selectModel(next,Model::NesNtsc);readRoles(o["NesRoles"]);

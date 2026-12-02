@@ -7,15 +7,17 @@
 namespace Emulation::Apu {
 enum class Model : int { NesNtsc, NesPal, Dmg, Cgb };
 // Serialized Routing values and inlet IDs remain compatible with older presets.
-// Instrument is labelled Mono; NativeMidi is labelled MIDI channel. Hardware
-// roles are not interchangeable, so there is deliberately no Poly allocation.
-enum class RoutingMode : int { Instrument=0, NativeMidi=1 };
+// Instrument is labelled Mono; NativeMidi is labelled MIDI channel; Layer plays
+// every role marked "in layer" from one monophonic line. Hardware roles are not
+// interchangeable, so there is deliberately no Poly allocation.
+enum class RoutingMode : int { Instrument=0, NativeMidi=1, Layer=2 };
 enum class SoundRole : int { Pulse1, Pulse2, TriangleWave, Noise, Dmc };
 struct Role {
   int duty{2}, length{0}, level{12}, envelopePeriod{0};
   bool lengthEnable{}, envelopeUp{}, envelopeEnable{};
   int sweepPeriod{0}, sweepShift{0}; bool sweepNegate{}, sweepEnable{};
   int rate{4}, linear{127}; bool noiseShort{}, left{true}, right{true};
+  bool layer{true};
   bool operator==(const Role&) const = default;
 };
 struct Settings {
@@ -25,7 +27,9 @@ struct Settings {
   // Listed element by element: when GCC 14-16 constant-evaluate a value-initialised
   // std::array<Role,N> whose first edit is at index 2 or more, that element and
   // every one after it lose Role's default member initialisers.
-  std::array<Role,5> roles{Role{},Role{},Role{.level=1},Role{},Role{}};
+  // The DMC replays one unpitched sample: layered under every note it is a
+  // fixed-pitch click, so a layer only includes it when asked.
+  std::array<Role,5> roles{Role{},Role{},Role{.level=1},Role{},Role{.layer=false}};
   // The editor and automation address roles; switching architectures exchanges
   // these banks without interpreting a NES table index as a Game Boy preload.
   std::array<Role,5> inactiveRoles{roles};

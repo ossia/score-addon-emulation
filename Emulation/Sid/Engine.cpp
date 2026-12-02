@@ -15,7 +15,10 @@ struct Engine::Impl
   std::unique_ptr<reSIDfp::SID> chip;
   Patch patch;
   double clock{};
-  struct Key { uint64_t order{}, outstanding{}; bool held{}; };
+  // A note-off ends its key whatever note-ons preceded it: a key struck again
+  // from half-way sends a second note-on and one note-off, and a busy port may
+  // drop a note-off. Neither may leave the key owing a release.
+  struct Key { uint64_t order{}; bool held{}; };
   struct Voice {
     int channel{-1}, note{-1};
     uint64_t order{};
@@ -126,15 +129,13 @@ struct Engine::Impl
   void noteOn(int ch, int n) noexcept
   {
     auto& key = keys[ch][n];
-    if(serial == std::numeric_limits<uint64_t>::max()
-        || key.outstanding == std::numeric_limits<uint64_t>::max())
+    if(serial == std::numeric_limits<uint64_t>::max())
     {
       lifetimeError = "SID note lifetime counter exhausted; note rejected.";
       return;
     }
     const auto order = ++serial;
     key.order = order;
-    ++key.outstanding;
     key.held = true;
     if(patch.allocation == Allocation::Mono) { choose(-1); return; }
     if(patch.allocation == Allocation::Fixed) { choose(ch); return; }
@@ -154,9 +155,7 @@ struct Engine::Impl
   void release(int ch, int n) noexcept
   {
     auto& key = keys[ch][n];
-    // Repeated keys still coalesce into one oscillator, but an older note-off
-    // must not release the most recently retriggered lifetime.
-    if(key.outstanding == 0 || --key.outstanding != 0) return;
+    if(!key.held) return;
     key.held = false;
     if(key.order == 0) return;
     if(sustain[ch]) return;
@@ -200,7 +199,7 @@ struct Engine::Impl
   }
   void stopNotes() noexcept
   {
-    // Keep outstanding note-offs and MIDI controllers across allocation changes.
+    // Keep MIDI controllers across allocation changes.
     for(auto& channel : keys)
       for(auto& key : channel) { key.order = 0; key.held = false; }
     for(int v = 0; v < 3; ++v)
@@ -283,9 +282,6 @@ void Engine::midi(std::span<const uint8_t> bytes) noexcept
   const int ch = status & 15;
   if(m->patch.allocation == Allocation::Fixed && ch >= 3 && type == 0x90 && bytes[2])
   {
-    // Even an unmapped note owns its later FIFO note-off across routing changes.
-    auto& key = m->keys[ch][bytes[1]];
-    if(key.outstanding != std::numeric_limits<uint64_t>::max()) ++key.outstanding;
     m->midiError = "MIDI-channel SID allocation accepts channels 1, 2 and 3 only.";
     return;
   }

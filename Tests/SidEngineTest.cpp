@@ -2,6 +2,7 @@
 #include <Emulation/Sid/Engine.hpp>
 #include <Emulation/Volume.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include "KeyboardSmash.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -204,7 +205,7 @@ TEST_CASE("SID modulation renders continuously in every allocation with the phys
       }
 }
 
-TEST_CASE("SID coalesced retriggers retain every outstanding note lifetime", "[emulation][sid][qualification]")
+TEST_CASE("SID coalesced retriggers end with one note-off", "[emulation][sid][qualification]")
 {
   for(auto allocation : {Allocation::Mono, Allocation::Poly, Allocation::Fixed})
   {
@@ -213,18 +214,17 @@ TEST_CASE("SID coalesced retriggers retain every outstanding note lifetime", "[e
     const int voices = allocation == Allocation::Mono ? 3 : 1;
     send(engine, {0x90, 60, 100}); send(engine, {0x90, 60, 110});
     CHECK(engine.activeVoices() == voices);
-    send(engine, {0x80, 60, 0}); CHECK(engine.activeVoices() == voices);
+    send(engine, {0x80, 60, 0}); CHECK(engine.activeVoices() == 0);
     send(engine, {0xb0, 64, 127});
-    send(engine, {0x90, 60, 0}); CHECK(engine.activeVoices() == voices);
+    send(engine, {0x90, 60, 100}); send(engine, {0x90, 60, 0});
+    CHECK(engine.activeVoices() == voices);
     send(engine, {0x90, 60, 127});
     send(engine, {0xb0, 64, 0}); CHECK(engine.activeVoices() == voices);
     send(engine, {0x80, 60, 0}); CHECK(engine.activeVoices() == 0);
     send(engine, {0x80, 60, 0}); CHECK(engine.activeVoices() == 0);
     send(engine, {0x90, 60, 100}); send(engine, {0x90, 60, 100});
     send(engine, {0xb0, 123, 0}); CHECK(engine.activeVoices() == 0);
-    send(engine, {0x90, 60, 100}); send(engine, {0x80, 60, 0});
-    CHECK(engine.activeVoices() == voices); // Late release from before CC123.
-    send(engine, {0x80, 60, 0}); CHECK(engine.activeVoices() == voices);
+    send(engine, {0x90, 60, 100}); CHECK(engine.activeVoices() == voices);
     send(engine, {0x80, 60, 0}); CHECK(engine.activeVoices() == 0);
     send(engine, {0x90, 60, 100}); engine.panic();
     send(engine, {0x90, 60, 100}); send(engine, {0x80, 60, 0});
@@ -232,15 +232,14 @@ TEST_CASE("SID coalesced retriggers retain every outstanding note lifetime", "[e
   }
 }
 
-TEST_CASE("SID stolen repeated keys cannot release a later retrigger", "[emulation][sid][qualification]")
+TEST_CASE("SID stolen keys owe nothing to a later retrigger", "[emulation][sid][qualification]")
 {
   auto patch = defaultPatch(); patch.allocation = Allocation::Poly;
   Engine engine{48000., patch};
   for(uint8_t note : {60, 62, 64, 65, 60}) send(engine, {0x90, note, 100});
   REQUIRE(engine.voiceNote(1) == 60);
   send(engine, {0x80, 60, 0});
-  CHECK(engine.activeVoices() == 3);
-  CHECK(engine.voiceNote(1) == 60);
+  CHECK(engine.activeVoices() == 2);
   send(engine, {0x80, 60, 0});
   CHECK(engine.activeVoices() == 2);
 }
@@ -414,7 +413,7 @@ TEST_CASE("SID error recovery preserves unrelated rejected state and out-of-rang
   CHECK_FALSE(engine.lastError());
 }
 
-TEST_CASE("SID allocation switches retain controllers and reject stale note-offs", "[emulation][sid][allocation]")
+TEST_CASE("SID allocation switches retain controllers and leave no note-off owed", "[emulation][sid][allocation]")
 {
   auto p = defaultPatch(); p.allocation = Allocation::Poly;
   Engine e{48000., p};
@@ -422,14 +421,13 @@ TEST_CASE("SID allocation switches retain controllers and reject stale note-offs
   const auto frequency = e.voiceFrequency(0);
   p.allocation = Allocation::Fixed; REQUIRE(e.setPatch(p));
   CHECK(e.activeVoices() == 0);
-  send(e, {0x90, 60, 100}); send(e, {0x80, 60, 0});
+  send(e, {0x90, 60, 100});
   CHECK(e.activeVoices() == 1); CHECK(e.voiceFrequency(0) == frequency);
   send(e, {0x80, 60, 0}); CHECK(e.activeVoices() == 0);
   send(e, {0x90, 64, 100}); send(e, {0xb0, 120, 0});
-  send(e, {0x90, 64, 100}); send(e, {0x80, 64, 0});
-  CHECK(e.activeVoices() == 1);
+  send(e, {0x90, 64, 100}); CHECK(e.activeVoices() == 1);
   send(e, {0x80, 64, 0}); CHECK(e.activeVoices() == 0);
-  // The channel becomes unmapped, but its old note-off must still be drained.
+  // The channel becomes unmapped; its late note-off is harmless.
   p.allocation = Allocation::Poly; REQUIRE(e.setPatch(p));
   send(e, {0x94, 67, 100});
   p.allocation = Allocation::Fixed; REQUIRE(e.setPatch(p));
@@ -500,4 +498,41 @@ TEST_CASE("SID Background noise is a chip setup change", "[emulation][sid][noise
   CHECK(decodePatch(encodePatch(noisy)) == noisy);
   // The switch rebuilds the chip's DAC tables, so the executor prepares a new chip.
   CHECK_FALSE(sameSetup(p, noisy));
+}
+
+TEST_CASE("SID note-off ends its key whatever note-ons preceded it", "[emulation][sid][allocation]")
+{
+  for(auto allocation : {Allocation::Mono, Allocation::Poly, Allocation::Fixed})
+  {
+    CAPTURE(int(allocation));
+    auto patch = defaultPatch(); patch.allocation = allocation;
+    Engine e{48000., patch};
+    // A key struck again from half-way sends a second note-on and one note-off.
+    send(e, {0x90, 49, 100}); send(e, {0x90, 49, 90}); send(e, {0x80, 49, 0});
+    CHECK(e.activeVoices() == 0);
+    send(e, {0x90, 49, 100}); CHECK(e.activeVoices() > 0);
+    send(e, {0x80, 49, 0}); CHECK(e.activeVoices() == 0);
+  }
+}
+
+TEST_CASE("SID keys release normally after a keyboard smash", "[emulation][sid][allocation]")
+{
+  for(auto allocation : {Allocation::Mono, Allocation::Poly})
+  {
+    CAPTURE(int(allocation));
+    auto patch = defaultPatch(); patch.allocation = allocation;
+    Engine e{48000., patch};
+    Emulation::Test::keyboardSmash(7, 3000, 0,
+        [&](const auto& m) { e.midi(m); }, [&](std::size_t n) { render(e, n); });
+    // A key whose note-off was lost sounds until it is played again.
+    for(int n = 21; n <= 108; ++n) { send(e, {0x90, uint8_t(n), 100}); send(e, {0x80, uint8_t(n), 0}); }
+    CHECK(e.activeVoices() == 0);
+    for(int n = 21; n <= 96; ++n)
+    {
+      CAPTURE(n);
+      send(e, {0x90, uint8_t(n), 100}); render(e, 64);
+      CHECK(e.activeVoices() > 0);
+      send(e, {0x80, uint8_t(n), 0}); CHECK(e.activeVoices() == 0);
+    }
+  }
 }

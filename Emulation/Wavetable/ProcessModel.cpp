@@ -101,8 +101,8 @@ void ProcessModel::loadPreset(const Process::Preset& preset) {
     std::array<bool, ControlCount> seen{};
     for(const auto& entry : doc["Controls"].GetArray()) {
       if(!entry.IsArray() || entry.Size() != 2 || !entry[0].IsInt()) throw std::runtime_error("Invalid wavetable preset control entry.");
-      int c{}; while(c < ControlCount && portId(c) != entry[0].GetInt()) ++c;
-      if(c == ControlCount) throw std::runtime_error("Unknown wavetable preset control.");
+      const int c = entry[0].GetInt() - 1;
+      if(c < 0 || c >= ControlCount) throw std::runtime_error("Unknown wavetable preset control.");
       if(seen[c]) throw std::runtime_error("Duplicate wavetable preset control.");
       seen[c] = true;
       values[c] = JsonValue{entry[1]}.to<ossia::value>();

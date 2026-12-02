@@ -32,13 +32,8 @@ enum ChannelField { Enabled, Level, ChannelTuning, Left, Right, Noise, NoisePeri
 constexpr int ControlCount = ChannelBase + 6 * ChannelStride;
 constexpr int channelControl(int ch, ChannelField f) { return ChannelBase + ch * ChannelStride + f; }
 constexpr bool isWave(int c) { return c >= ChannelBase && c < ControlCount && (c - ChannelBase) % ChannelStride == Wave; }
-// Keep established port identities stable across channel and model selection.
-constexpr int portId(int c) {
-  if(c < ChannelBase) return c + 1;
-  constexpr int fields[]{0, 1, 3, 4, 5, 6, 7, 8};
-  return ChannelBase + 10 * ((c - ChannelBase) / ChannelStride)
-      + fields[(c - ChannelBase) % ChannelStride] + 1;
-}
+// MIDI is port 0; controls follow in enumerator order. Never reorder.
+constexpr int portId(int c) { return c + 1; }
 inline double controlValue(const Settings& s, int c) noexcept {
   switch(c) {
     case ChipModel: return int(s.model); case Clock: return s.clock; case VoiceAssignment: return int(s.assignment);

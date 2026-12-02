@@ -103,12 +103,6 @@ TEST_CASE("APU semantic document state embeds all native roles wave and DMC", "[
       control(p,roleControl(0,EnvelopePeriod)).setValue(model<2?15:7);
       const auto wave=authoredWave();control(p,Wave).setValue(wave);checkAuthoredWave(p,wave);
       REQUIRE(p.error().isEmpty());
-      // Older documents serialize their port metadata as well as Routing=0/1.
-      // Loading must preserve that route, replacing the choices in place rather
-      // than appending a new allocation port or introducing a hardware Poly.
-      auto* oldRouting=qobject_cast<Process::ComboBox*>(&control(p,Routing));REQUIRE(oldRouting);
-      oldRouting->setName(QStringLiteral("Routing"));
-      oldRouting->setAlternatives({{"Instrument · MIDI 1",0},{"Native MIDI",1}});
       auto json=toValue(score::marshall<JSONObject>(*base));JSONObject::Deserializer reader{json};ProcessModel restored{reader,nullptr};
       CHECK(restored.settings()==p.settings());CHECK(restored.dmc()==p.dmc());CHECK(restored.stateData()==p.stateData());
       checkAuthoredWave(restored,wave);
@@ -144,14 +138,13 @@ TEST_CASE("APU semantic document state embeds all native roles wave and DMC", "[
   });
 }
 
-TEST_CASE("APU Volume preserves native presets and migrates stored unity domains", "[emulation][apu][document][preset]") {
+TEST_CASE("APU Volume preserves native presets and its domain", "[emulation][apu][document][preset]") {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     auto* doc=score::test::new_document(ctx);REQUIRE(doc);
     auto* base=score::test::add_process(*doc,QString::fromLatin1(uuid),{});REQUIRE(base);
     auto& model=static_cast<ProcessModel&>(*base);
     for(float gain:{0.f,.375f,1.f,4.5f,Emulation::MaxVolume}) {
       control(model,Volume).setValue(gain);control(model,Volume).setInit(.625f);
-      control(model,Volume).setDomain(ossia::make_domain(0.f,gain<=1.f?1.f:Emulation::MaxVolume));
       const auto expected=model.settings();REQUIRE(expected.volume==gain);
       const auto json=toValue(score::marshall<JSONObject>(*base));
       JSONObject::Deserializer reader{json};ProcessModel restored{reader,nullptr};
@@ -373,7 +366,7 @@ TEST_CASE("APU sample edits preserve native undo presets and endpoint identity",
   });
 }
 
-TEST_CASE("APU waveform validation preserves samples and current schema atomically", "[emulation][apu][document][waveform]") {
+TEST_CASE("APU waveform validation preserves samples and current state atomically", "[emulation][apu][document][waveform]") {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     auto* doc=score::test::new_document(ctx);REQUIRE(doc);
     auto* base=score::test::add_process(*doc,QString::fromLatin1(uuid),{});REQUIRE(base);
@@ -391,8 +384,8 @@ TEST_CASE("APU waveform validation preserves samples and current schema atomical
       }
       inlet.setWaveform(table);CHECK(inlet.value()==value);CHECK(p.stateData()==saved.data);
     }
-    for(int schema:{1,2,3,4,6}) {
-      auto object=QJsonDocument::fromJson(saved.data).object();object["Schema"]=schema;
+    for(const char* backend:{"","console-apu-2"}) {
+      auto object=QJsonDocument::fromJson(saved.data).object();object["Backend"]=QString::fromLatin1(backend);
       auto rejected=saved;rejected.data=QJsonDocument{object}.toJson(QJsonDocument::Compact);
       p.loadPreset(rejected);CHECK_FALSE(p.error().isEmpty());CHECK(p.stateData()==saved.data);
     }

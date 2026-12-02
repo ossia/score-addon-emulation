@@ -6,7 +6,7 @@
 #include <span>
 namespace Emulation::Apu {
 enum class Model : int { NesNtsc, NesPal, Dmg, Cgb };
-// Serialized Routing values and inlet IDs remain compatible with older presets.
+// Routing values and inlet IDs are what documents and presets store.
 // Instrument is labelled Mono; NativeMidi is labelled MIDI channel; Layer plays
 // every role marked "in layer" from one monophonic line. Hardware roles are not
 // interchangeable, so there is deliberately no Poly allocation.

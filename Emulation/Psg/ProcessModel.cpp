@@ -1,10 +1,10 @@
 #include "ProcessModel.hpp"
 #include "Controls.hpp"
-#include <Emulation/Volume.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/PresetHelpers.hpp>
 #include <QScopedValueRollback>
 #include <cmath>
+#include <algorithm>
 #include <stdexcept>
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(Emulation::Psg::ProcessModel)
@@ -36,17 +36,21 @@ Settings ProcessModel::settings() const
 void ProcessModel::loadPreset(const Process::Preset& preset)
 {
   const auto doc = readJson(preset.data);
-  if(!doc.IsArray()) return;
+  if(!doc.IsArray())
+  { setControlError(QStringLiteral("Invalid PSG preset.")); return; }
+  // A preset stores every control exactly once.
   std::array<ossia::value, ControlCount> values;
-  for(int c = 0; c < ControlCount; ++c)
-    values[c] = static_cast<Process::ControlInlet*>(inlets()[c + 1])->value();
+  std::array<bool, ControlCount> seen{};
   for(const auto& entry : doc.GetArray())
   {
-    if(!entry.IsArray() || entry.Size() != 2 || !entry[0].IsInt())
+    if(!entry.IsArray() || entry.Size() != 2 || !entry[0].IsInt()
+        || entry[0].GetInt() < 1 || entry[0].GetInt() > ControlCount || seen[entry[0].GetInt() - 1])
     { setControlError(QStringLiteral("Invalid PSG preset control entry.")); return; }
-    const int id = entry[0].GetInt();
-    if(id > 0 && id <= ControlCount) values[id - 1] = JsonValue{entry[1]}.to<ossia::value>();
+    seen[entry[0].GetInt() - 1] = true;
+    values[entry[0].GetInt() - 1] = JsonValue{entry[1]}.to<ossia::value>();
   }
+  if(std::find(seen.begin(), seen.end(), false) != seen.end())
+  { setControlError(QStringLiteral("PSG preset does not store every control.")); return; }
   Settings next;
   for(int c = 0; c < ControlCount; ++c)
   {
@@ -77,40 +81,12 @@ void ProcessModel::validatePorts() const
   for(int c = 0; c < ControlCount; ++c)
     if(!qobject_cast<Process::ControlInlet*>(m_inlets[c + 1]) || m_inlets[c + 1]->id() != Id<Process::Port>{c + 1})
       throw std::runtime_error("Invalid PSG control ID.");
+  if(!qobject_cast<Process::ComboBox*>(m_inlets[SoftwareEnvelope + 1]))
+    throw std::runtime_error("Invalid PSG envelope source control.");
 }
 void ProcessModel::wireControls()
 {
   validatePorts();
-  updateAllocationControl(*static_cast<Process::ControlInlet*>(m_inlets[VoiceAssignment + 1]));
-  auto& noise = *m_inlets[SegaNoiseEnabled + 1];
-  if(noise.name() == QStringLiteral("Noise \u2022 MIDI 10"))
-    noise.setName(QStringLiteral("Noise (MIDI 10)"));
-  // Domain migration leaves serialized values, IDs and automation unchanged.
-  static_cast<Process::ControlInlet*>(m_inlets[Volume + 1])->setDomain(
-      ossia::make_domain(0.f, MaxVolume));
-  // Schema 1 used a toggle at this stable ID. Keep its values, addresses,
-  // publication and cables, but expose the exclusive owner as a native selector.
-  auto*& source = m_inlets[SoftwareEnvelope + 1];
-  if(qobject_cast<Process::Toggle*>(source)) {
-    auto* old = static_cast<Process::ControlInlet*>(source);
-    auto* replacement = new Process::ComboBox{
-        {{"Native", 0}, {"Software ADSR", 1}}, 0, "Envelope source", old->id(), this};
-    replacement->setValue(ossia::convert<int>(old->value()));
-    replacement->setInit(ossia::convert<int>(old->init()));
-    replacement->setAddress(old->address());
-    if(old->hasOwnExposed()) replacement->setExposed(old->exposed());
-    replacement->setScriptable(old->scriptable());
-    replacement->setDescription(old->description());
-    replacement->takeCables(std::move(*old));
-    source = replacement;
-    delete old;
-  }
-  for(int ch = 0; ch < 3; ++ch) {
-    const std::array<const char*, 4> names{"Tone", "Noise", "Level", "Envelope routing"};
-    for(int f = 0; f < 4; ++f)
-      m_inlets[channelControl(ch, ChannelField(f)) + 1]->setName(
-          QStringLiteral("Tone %1 %2").arg(QChar('A' + ch)).arg(QString::fromLatin1(names[f])));
-  }
   if(auto e = validate(settings())) throw std::runtime_error(e);
   for(int c = 0; c < ControlCount; ++c) {
     auto* inlet = static_cast<Process::ControlInlet*>(m_inlets[c + 1]);

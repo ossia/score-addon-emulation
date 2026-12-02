@@ -64,7 +64,7 @@ template<typename T> T* childItem(QGraphicsItem* item)
   return nullptr;
 }
 }
-TEST_CASE("SID gain domains migrate without rescaling saved values and presets", "[emulation][sid][document][preset]")
+TEST_CASE("SID gain round-trips its value and domain without rescaling", "[emulation][sid][document][preset]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx); REQUIRE(doc);
@@ -73,7 +73,6 @@ TEST_CASE("SID gain domains migrate without rescaling saved values and presets",
     for(float gain : {0.f, .375f, 1.f, 4.5f, Emulation::MaxVolume}) {
       CAPTURE(gain);
       control(model, Volume).setValue(gain); control(model, Volume).setInit(.625f);
-      control(model, Volume).setDomain(ossia::make_domain(0.f, gain <= 1.f ? 1.f : Emulation::MaxVolume));
       REQUIRE(model.patch().volume == gain);
       const auto json = toValue(score::marshall<JSONObject>(*base));
       JSONObject::Deserializer reader{json}; ProcessModel restored{reader, nullptr};
@@ -110,8 +109,7 @@ TEST_CASE("SID gain domains migrate without rescaling saved values and presets",
       }
       for(float invalid : {-1.f, Emulation::MaxVolume + 1.f}) {
         auto rejected = preset;
-        rejected.data = "[[" + QByteArray::number(Volume + 1) + ", {\"Float\":"
-            + QByteArray::number(invalid) + "}]]";
+        rejected.data = Emulation::Test::withControl(preset.data, Volume + 1, invalid);
         restored.loadPreset(rejected);
         CHECK(restored.patch().volume == gain); CHECK_FALSE(restored.error().isEmpty());
       }
@@ -455,8 +453,8 @@ TEST_CASE("SID preset validation precedes every published control and reopened s
     REQUIRE(publications == 1); REQUIRE(inletChanges > 0);
     const int acceptedChanges = inletChanges;
     auto invalid = source.savePreset();
-    invalid.data = "[[" + QByteArray::number(Volume + 1) + ", {\"Float\":0.75}],["
-        + QByteArray::number(Cutoff + 1) + ", {\"Int\":9999}]]";
+    invalid.data = Emulation::Test::withControl(
+        Emulation::Test::withControl(invalid.data, Volume + 1, .75f), Cutoff + 1, 9999);
     model.loadPreset(invalid);
     CHECK(publications == 1); CHECK(inletChanges == acceptedChanges);
     CHECK(model.patch() == expected); CHECK_FALSE(model.error().isEmpty());

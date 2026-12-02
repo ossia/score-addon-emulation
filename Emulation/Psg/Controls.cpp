@@ -1,13 +1,6 @@
 #include "Controls.hpp"
 #include <Emulation/Volume.hpp>
 namespace Emulation::Psg {
-void updateAllocationControl(Process::ControlInlet& inlet)
-{
-  if(inlet.name() == QStringLiteral("Assignment")) inlet.setName(QStringLiteral("Voice allocation"));
-  if(auto* combo = qobject_cast<Process::ComboBox*>(&inlet))
-    combo->setAlternatives({{"Mono", 2}, {"Poly", 0}, {"MIDI channel", 1}});
-  inlet.setDescription("Mono plays the three tones together with last-note priority. Poly allocates three tones. MIDI channel maps channels 1 to 3 to tones A to C. Sega noise remains on MIDI 10.");
-}
 std::vector<Process::ControlInlet*> makeControls(QObject* parent)
 {
   std::vector<Process::ControlInlet*> v(ControlCount);
@@ -21,8 +14,9 @@ std::vector<Process::ControlInlet*> makeControls(QObject* parent)
   };
   v[ChipModel] = new Process::ComboBox{{{"AY-3-8910", 0}, {"YM2149", 1}, {"Sega YM7101", 2}}, 0, "Model", id(ChipModel), parent};
   integer(Clock, 100000, 4000000, "Clock Hz");
-  v[VoiceAssignment] = new Process::ComboBox{{}, 0, "Voice allocation", id(VoiceAssignment), parent};
-  updateAllocationControl(*v[VoiceAssignment]);
+  v[VoiceAssignment] = new Process::ComboBox{
+      {{"Mono", 2}, {"Poly", 0}, {"MIDI channel", 1}}, 0, "Voice allocation", id(VoiceAssignment), parent};
+  v[VoiceAssignment]->setDescription("Mono plays the three tones together with last-note priority. Poly allocates three tones. MIDI channel maps channels 1 to 3 to tones A to C. Sega noise remains on MIDI 10.");
   v[Volume] = new Process::FloatSlider{0.f, MaxVolume, 1.f, "Volume", id(Volume), parent};
   integer(AyNoisePeriod, 0, 31, "AY noise period");
   integer(AyEnvelopePeriod, 0, 65535, "AY envelope period");

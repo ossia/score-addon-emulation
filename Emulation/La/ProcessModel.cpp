@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ProcessModel.hpp"
 #include "Controls.hpp"
-#include <Emulation/Volume.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/ExternalFiles.hpp>
 #include <score/document/DocumentInterface.hpp>
@@ -116,41 +115,25 @@ void ProcessModel::mapExternalFiles(Process::ExternalFileMap& map)
   report(m_patch.roms->controlPath, "LA control ROM");
   report(m_patch.roms->pcmPath, "LA PCM ROM");
 }
-void ProcessModel::migrateControls()
+// Ports deserialize as their plain registered type: put back the ROM choosers
+// that retry an unchanged path, keeping IDs, cables, addresses and bindings.
+void ProcessModel::restoreRomControls()
 {
-  const bool legacy = m_inlets.size() == VoiceAllocation + 1;
-  if(!legacy && m_inlets.size() != ControlCount + 1) throw std::runtime_error("Invalid LA port schema.");
-  for(int c = 0; c < (legacy ? VoiceAllocation : ControlCount); ++c)
-    if(!qobject_cast<Process::ControlInlet*>(m_inlets[c + 1]) || m_inlets[c + 1]->id().val() != c + 1)
-      throw std::runtime_error("Invalid LA control schema.");
-  auto definitions = makeControls(this);
-  if(legacy) m_inlets.push_back(definitions[VoiceAllocation]);
-  for(int c = 0; c < ControlCount; ++c)
+  if(m_inlets.size() != ControlCount + 1) throw std::runtime_error("Invalid LA port schema.");
+  for(const int c : {int(ControlROM), int(PcmROM)})
   {
-    auto* old = qobject_cast<Process::ControlInlet*>(m_inlets[c + 1]);
-    auto* next = definitions[c];
-    if(old == next) continue;
-    if(c == ControlROM || c == PcmROM || old->concreteKey() != next->concreteKey())
-    {
-      // Restore native widgets and intentional ROM-reselection behavior without
-      // changing stable IDs, cables, addresses or authored exposed bindings.
-      next->takeCables(std::move(*old));
-      next->setAddress(old->address());
-      if(old->hasOwnExposed()) next->setExposed(old->exposed());
-      next->setScriptable(old->scriptable());
-      if(!old->description().isEmpty()) next->setDescription(old->description());
-      next->setInit(old->init());
-      m_inlets[c + 1] = next;
-      delete old;
-    }
-    else
-    {
-      old->setName(next->name());
-      if(old->description().isEmpty()) old->setDescription(next->description());
-      if(auto* combo = qobject_cast<Process::ComboBox*>(old))
-        combo->setAlternatives(static_cast<Process::ComboBox*>(next)->alternatives);
-      delete next;
-    }
+    auto* old = qobject_cast<Process::FileChooser*>(m_inlets[c + 1]);
+    if(!old || old->id().val() != c + 1) throw std::runtime_error("Invalid LA ROM control.");
+    auto* next = makeRomControl(c, this);
+    next->takeCables(std::move(*old));
+    next->setName(old->name());
+    next->setAddress(old->address());
+    if(old->hasOwnExposed()) next->setExposed(old->exposed());
+    next->setScriptable(old->scriptable());
+    next->setDescription(old->description());
+    next->setInit(old->init());
+    m_inlets[c + 1] = next;
+    delete old;
   }
 }
 void ProcessModel::wireControls()
@@ -161,7 +144,6 @@ void ProcessModel::wireControls()
   for(int c = 0; c < ControlCount; ++c)
     if(!qobject_cast<Process::ControlInlet*>(m_inlets[c + 1]) || m_inlets[c + 1]->id().val() != c + 1)
       throw std::runtime_error("Invalid LA control schema.");
-  control(*this, Volume).setDomain(ossia::make_domain(0.f, MaxVolume));
   syncControls();
   setEngineError(QStringLiteral("LA ROM pair is not prepared. Select matching user-provided ROMs in ROM settings."));
   refreshCompatibility();
@@ -204,8 +186,7 @@ Process::Preset ProcessModel::savePreset() const noexcept
   sound.roms = std::move(identity);
   const auto bytes = encodePatch(sound);
   const QByteArray data{reinterpret_cast<const char*>(bytes.data()), qsizetype(bytes.size())};
-  preset.data = QJsonDocument{QJsonObject{{QStringLiteral("Schema"), 2},
-      {QStringLiteral("Backend"), QStringLiteral("munt")},
+  preset.data = QJsonDocument{QJsonObject{{QStringLiteral("Backend"), QStringLiteral("munt")},
       {QStringLiteral("Patch"), QString::fromLatin1(data.toBase64())}}}.toJson(QJsonDocument::Compact);
   return preset;
 }
@@ -215,15 +196,14 @@ void ProcessModel::loadPreset(const Process::Preset& preset)
   {
     const auto json = QJsonDocument::fromJson(preset.data);
     const auto object = json.object();
-    const int schema = object.value(QStringLiteral("Schema")).toInt();
-    if(!json.isObject() || (schema != 1 && schema != 2)
+    if(!json.isObject()
         || object.value(QStringLiteral("Backend")).toString() != QStringLiteral("munt")
         || !object.value(QStringLiteral("Patch")).isString())
-      throw std::runtime_error("Unsupported LA native preset schema.");
+      throw std::runtime_error("Invalid LA native preset.");
     const auto data = QByteArray::fromBase64(object.value(QStringLiteral("Patch")).toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
     auto next = decodePatch({reinterpret_cast<const uint8_t*>(data.constData()), std::size_t(data.size())});
-    // Both legacy and current sound presets retain the user's local ROM pair.
-    // Legacy absolute paths are deliberately not imported or redistributed.
+    // A sound preset keeps the user's local ROM pair: presets carry ROM
+    // hashes only, never paths, so they are never imported or redistributed.
     auto hashes = std::make_shared<RomHashes>(*next.soundROMHashes);
     if((*hashes)[0].empty()) (*hashes)[0] = next.roms->controlHash;
     if((*hashes)[1].empty()) (*hashes)[1] = next.roms->pcmHash;

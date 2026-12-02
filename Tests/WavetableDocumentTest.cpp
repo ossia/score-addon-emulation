@@ -46,6 +46,7 @@
 #include <QApplication>
 #include <QKeyEvent>
 #include <score_test/Project.hpp>
+#include "PresetLibrary.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -169,7 +170,7 @@ TEST_CASE("Wavetable native preset recall and undo publish one atomic complete s
   });
 }
 
-TEST_CASE("Wavetable Volume migrates old domains without rescaling native gain", "[emulation][wavetable][document][preset]")
+TEST_CASE("Wavetable Volume round-trips its domain without rescaling native gain", "[emulation][wavetable][document][preset]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx); REQUIRE(doc);
@@ -178,7 +179,6 @@ TEST_CASE("Wavetable Volume migrates old domains without rescaling native gain",
     for(float gain : {0.f, .375f, 1.f, 4.5f, Emulation::MaxVolume}) {
       control(model, Volume).setValue(gain);
       control(model, Volume).setInit(.625f);
-      control(model, Volume).setDomain(ossia::make_domain(0.f, gain <= 1.f ? 1.f : Emulation::MaxVolume));
       const auto expected = model.settings(); REQUIRE(expected.volume == gain);
       const auto json = toValue(score::marshall<JSONObject>(*base));
       JSONObject::Deserializer reader{json}; ProcessModel restored{reader, nullptr};
@@ -542,24 +542,25 @@ TEST_CASE("Wavetable wave ports are registered for execution and report what the
   });
 }
 
-TEST_CASE("Wavetable rejects obsolete document and preset schemas atomically", "[emulation][wavetable][document][preset]") {
+TEST_CASE("Wavetable rejects foreign documents and incomplete presets atomically", "[emulation][wavetable][document][preset]") {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx); REQUIRE(doc);
     auto* base = score::test::add_process(*doc, QString::fromLatin1(uuid), {}); REQUIRE(base);
     auto& model = static_cast<ProcessModel&>(*base);
     const auto original = model.settings();
-    for(int schema : {1, 2, 3, 5}) {
-      auto json = toValue(score::marshall<JSONObject>(*base));
-      json["Schema"].SetInt(schema);
-      JSONObject::Deserializer reader{json};
-      CHECK_THROWS_AS((ProcessModel{reader, nullptr}), std::runtime_error);
-      auto preset = model.savePreset();
-      auto data = readJson(preset.data); data["Schema"].SetInt(schema);
-      JSONReader writer; data.Accept(writer.stream); preset.data = writer.toByteArray();
+    auto json = toValue(score::marshall<JSONObject>(*base));
+    json["Backend"].SetString("emu2212");
+    JSONObject::Deserializer reader{json};
+    CHECK_THROWS_AS((ProcessModel{reader, nullptr}), std::runtime_error);
+    const auto saved = model.savePreset();
+    auto withoutLevels = readJson(saved.data); withoutLevels.RemoveMember("LevelMaximums");
+    JSONReader writer; withoutLevels.Accept(writer.stream);
+    for(const auto& data : {writer.toByteArray(), Emulation::Test::withControl(saved.data, portId(channelControl(5, Wave)))}) {
+      auto preset = saved; preset.data = data;
       model.loadPreset(preset);
       CHECK_FALSE(model.error().isEmpty()); CHECK(model.settings() == original);
     }
-    model.loadPreset(model.savePreset()); CHECK(model.error().isEmpty());
+    model.loadPreset(saved); CHECK(model.error().isEmpty());
   });
 }
 
@@ -711,7 +712,7 @@ TEST_CASE("Chip waveform ports reject invalid samples without splitting value an
   });
 }
 
-TEST_CASE("Wavetable musical level keeps domainless cable and address meaning after preset recall", "[emulation][wavetable][execution][migration]") {
+TEST_CASE("Wavetable musical level keeps domainless cable and address meaning after preset recall", "[emulation][wavetable][execution][preset]") {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx); REQUIRE(doc);
     auto* base = score::test::add_process(*doc, QString::fromLatin1(uuid), {}); REQUIRE(base);
@@ -734,7 +735,7 @@ TEST_CASE("Wavetable musical level keeps domainless cable and address meaning af
       const int c = channelControl(0, Level), q = state.bufferSize / 3;
       inlet.setupExecution(*node.controls[c], &model);
       if(address) {
-        ossia::net::generic_device device{"legacy"};
+        ossia::net::generic_device device{"levels"};
         auto* parameter = device.create_child("level")->create_parameter(ossia::val_type::FLOAT);
         node.controls[c]->data.add_global_value(*parameter, float(maximum * .5));
       } else {
@@ -1081,38 +1082,6 @@ TEST_CASE("Stock Wavecycle uses the same native point segment and curvature gest
       const auto edit = dragNativeCurve(*doc, window, onlyCurveView(scene), *inlet, gesture);
       doc->commandStack().undo(); CHECK(inlet->value() == edit.before);
       doc->commandStack().redo(); CHECK(inlet->value() == edit.after);
-    }
-  });
-}
-
-TEST_CASE("Wavetable legacy allocation selectors gain mono without changing saved routing", "[emulation][wavetable][document][allocation]")
-{
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
-    auto* doc = score::test::new_document(ctx); REQUIRE(doc);
-    auto* base = score::test::add_process(*doc, QString::fromLatin1(uuid), {}); REQUIRE(base);
-    auto& model = static_cast<ProcessModel&>(*base);
-    auto& selector = static_cast<Process::ComboBox&>(control(model, VoiceAssignment));
-    selector.setAlternatives({{"Poly", 0}, {"Fixed", 1}});
-    selector.setValue(1); selector.setInit(1);
-    const auto json = toValue(score::marshall<JSONObject>(*base));
-    JSONObject::Deserializer reader{json}; ProcessModel restored{reader, nullptr};
-    QByteArray bytes; DataStream::Serializer writer{&bytes};
-    TSerializer<DataStream, score::Entity<Process::ProcessModel>>::readFrom(writer, model);
-    writer.read(static_cast<const Process::ProcessModel&>(model)); writer.read(model);
-    DataStream::Deserializer binaryReader{bytes}; ProcessModel binary{binaryReader, nullptr};
-    for(auto* copy : {&restored, &binary}) {
-      REQUIRE(copy->settings().assignment == Assignment::Fixed);
-      auto& mode = static_cast<Process::ComboBox&>(control(*copy, VoiceAssignment));
-      const auto mono = std::find_if(mode.alternatives.begin(), mode.alternatives.end(),
-          [](const auto& choice) { return choice.second == ossia::value{int(Assignment::Mono)}; });
-      REQUIRE(mono != mode.alternatives.end());
-      mode.setValue(mono->second);
-      REQUIRE(copy->settings().assignment == Assignment::Mono);
-      const auto preset = copy->savePreset();
-      mode.setValue(0); copy->loadPreset(preset);
-      Engine engine{48000., copy->settings()};
-      const std::array<uint8_t, 3> note{0x90, 60, 100}; engine.midi(note);
-      CHECK(engine.activeVoices() == 5);
     }
   });
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Every preset score-user-library holds for an instrument loads into the
-// current process without an error, puts each stored control on an existing
-// control port, and survives a save and reload unchanged.
+// current process without an error, stores every control port exactly once
+// with the port's value type, and survives a save and reload unchanged.
 #include <Emulation/Apu/ProcessModel.hpp>
 #include <Emulation/Opl/ProcessModel.hpp>
 #include <Emulation/Psg/ProcessModel.hpp>
@@ -23,7 +23,7 @@
 namespace
 {
 template <typename Model>
-void checkFolder(const QString& process, const char* uuid, int count, bool everyPort = false)
+void checkFolder(const QString& process, const char* uuid, int count)
 {
   const auto folder = Emulation::Test::presetFolder(process);
   score::test::run_in_app([&](const score::GUIApplicationContext& ctx) {
@@ -67,32 +67,19 @@ void checkFolder(const QString& process, const char* uuid, int count, bool every
           REQUIRE(port);
           const auto stored = JsonValue{entry[1]}.to<ossia::value>();
           CAPTURE(port->name().toStdString());
-          // Loading may retype a stored scalar, as a Boolean that is now a
-          // choice, but never change what it means.
-          const auto scalar = [](const ossia::value& v) {
-            const auto t = v.get_type();
-            return t == ossia::val_type::FLOAT || t == ossia::val_type::INT || t == ossia::val_type::BOOL;
-          };
-          if(scalar(stored))
-          {
-            REQUIRE(scalar(port->value()));
+          REQUIRE(port->value().get_type() == stored.get_type());
+          const auto t = stored.get_type();
+          if(t == ossia::val_type::FLOAT || t == ossia::val_type::INT || t == ossia::val_type::BOOL)
             CHECK(std::abs(ossia::convert<double>(port->value()) - ossia::convert<double>(stored)) <= 1e-6);
-          }
-          else
-          {
-            REQUIRE(port->value().get_type() == stored.get_type());
-            if(stored.get_type() == ossia::val_type::STRING)
-              CHECK(port->value() == stored);
-          }
+          else if(t == ossia::val_type::STRING)
+            CHECK(port->value() == stored);
         }
-        // A port a preset leaves out keeps whatever the process had before.
-        if(everyPort)
-          for(auto* inlet : loaded->inlets())
-            if(qobject_cast<Process::ControlInlet*>(inlet))
-            {
-              CAPTURE(inlet->id().val());
-              CHECK(seen.contains(inlet->id().val()));
-            }
+        for(auto* inlet : loaded->inlets())
+          if(qobject_cast<Process::ControlInlet*>(inlet))
+          {
+            CAPTURE(inlet->id().val());
+            CHECK(seen.contains(inlet->id().val()));
+          }
       }
 
       auto* restored = dynamic_cast<Model*>(score::test::add_process(*doc, QString::fromLatin1(uuid), {}));
@@ -107,7 +94,7 @@ void checkFolder(const QString& process, const char* uuid, int count, bool every
 }
 
 TEST_CASE("Opale library presets load on their ports", "[emulation][opl][preset][library]")
-{ checkFolder<Emulation::Opl::ProcessModel>(QStringLiteral("Opale"), "2fe73b91-4100-4cbb-b8d8-10e82c9f317a", 27, true); }
+{ checkFolder<Emulation::Opl::ProcessModel>(QStringLiteral("Opale"), "2fe73b91-4100-4cbb-b8d8-10e82c9f317a", 27); }
 TEST_CASE("AYstral library presets load on their ports", "[emulation][psg][preset][library]")
 { checkFolder<Emulation::Psg::ProcessModel>(QStringLiteral("AYstral"), "5aabbeda-10c7-40ca-985a-90d7863df990", 14); }
 TEST_CASE("SIDérant library presets load on their ports", "[emulation][sid][preset][library]")
@@ -115,6 +102,6 @@ TEST_CASE("SIDérant library presets load on their ports", "[emulation][sid][pre
 TEST_CASE("Wurlie library presets load on their ports", "[emulation][wurli][preset][library]")
 { checkFolder<Emulation::Wurli::ProcessModel>(QStringLiteral("Wurlie"), "270d9ee2-2a2d-48fd-8bac-9e8ba73a5f4d", 8); }
 TEST_CASE("SiCC library presets load on their ports", "[emulation][wavetable][preset][library]")
-{ checkFolder<Emulation::Wavetable::ProcessModel>(QStringLiteral("SiCC"), "989bc228-c2e7-40a8-a56e-4700b946d864", 22, true); }
+{ checkFolder<Emulation::Wavetable::ProcessModel>(QStringLiteral("SiCC"), "989bc228-c2e7-40a8-a56e-4700b946d864", 22); }
 TEST_CASE("Consolated library presets load on their ports", "[emulation][apu][preset][library]")
 { checkFolder<Emulation::Apu::ProcessModel>(QStringLiteral("Consolated"), "28b1e0ab-e245-4a25-8fb6-d05e43bf6f08", 10); }

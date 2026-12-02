@@ -87,6 +87,11 @@ std::vector<std::pair<QString, ossia::value>> programChoices(
   }
   return choices;
 }
+Process::ControlInlet* makeRomControl(int c, QObject* parent)
+{
+  return new RomFileChooser{QString{}, QStringLiteral("ROM images (*.rom *.bin);;All files (*)"),
+      QString::fromUtf8(controlField(c).name), Id<Process::Port>{c + 1}, parent};
+}
 std::vector<Process::ControlInlet*> makeControls(QObject* parent)
 {
   std::vector<Process::ControlInlet*> result(ControlCount);
@@ -97,7 +102,7 @@ std::vector<Process::ControlInlet*> makeControls(QObject* parent)
     const auto field = controlField(c);
     auto name = QString::fromUtf8(field.name);
     if(c == ControlROM || c == PcmROM)
-      result[c] = new RomFileChooser{QString{}, QStringLiteral("ROM images (*.rom *.bin);;All files (*)"), name, id(c), parent};
+      result[c] = makeRomControl(c, parent);
     else if(c == Volume)
       result[c] = new Process::FloatSlider{0.f, MaxVolume, 1.f, name, id(c), parent};
     else

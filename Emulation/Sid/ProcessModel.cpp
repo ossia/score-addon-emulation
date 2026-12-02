@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ProcessModel.hpp"
 #include "Controls.hpp"
-#include <Emulation/Volume.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/PresetHelpers.hpp>
 #include <QScopedValueRollback>
+#include <algorithm>
+#include <array>
 #include <stdexcept>
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(Emulation::Sid::ProcessModel)
@@ -56,9 +57,6 @@ void ProcessModel::wireControls()
   for(int c = 0; c < ControlCount; ++c)
     if(!qobject_cast<Process::ControlInlet*>(m_inlets[c + 1]) || m_inlets[c + 1]->id().val() != c + 1)
       throw std::runtime_error("Invalid SID control schema.");
-  // Domain migration leaves serialized values, IDs and automation unchanged.
-  control(*this, Volume).setDomain(ossia::make_domain(0.f, MaxVolume));
-  for(int c = 0; c < ControlCount; ++c) updateControlMetadata(control(*this, c), c);
   syncControls();
   for(int c = 0; c < ControlCount; ++c)
     connect(&control(*this, c), &Process::ControlInlet::valueChanged, this,
@@ -78,19 +76,24 @@ void ProcessModel::syncControls()
 void ProcessModel::loadPreset(const Process::Preset& preset)
 {
   const auto doc = readJson(preset.data);
-  if(!doc.IsArray()) return;
+  if(!doc.IsArray())
+  { setEditError(QStringLiteral("Invalid SID preset.")); return; }
+  // A preset stores every control exactly once.
   Patch next = m_patch;
+  std::array<bool, ControlCount> seen{};
   for(const auto& entry : doc.GetArray())
   {
-    if(!entry.IsArray() || entry.Size() != 2 || !entry[0].IsInt())
+    if(!entry.IsArray() || entry.Size() != 2 || !entry[0].IsInt()
+        || entry[0].GetInt() < 1 || entry[0].GetInt() > ControlCount || seen[entry[0].GetInt() - 1])
     { setEditError(QStringLiteral("Invalid SID preset control entry.")); return; }
-    const int id = entry[0].GetInt();
-    if(id <= 0 || id > ControlCount) continue;
-    const int c = id - 1;
+    const int c = entry[0].GetInt() - 1;
+    seen[c] = true;
     const auto value = JsonValue{entry[1]}.to<ossia::value>();
     if(!setControl(next, c, ossia::convert<double>(value)))
     { setEditError(QStringLiteral("Invalid SID preset control value.")); return; }
   }
+  if(std::find(seen.begin(), seen.end(), false) != seen.end())
+  { setEditError(QStringLiteral("SID preset does not store every control.")); return; }
   if(const char* error = validate(next))
   { setEditError(QString::fromUtf8(error)); return; }
   setEditError({});

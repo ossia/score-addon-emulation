@@ -32,7 +32,7 @@ struct Settings
   bool segaWhiteNoise{true};
   int segaNoiseLevel{12};
   // One global owner: false = native channel level / AY routing, true = software ADSR.
-  // Legacy patches containing both retain their AY routing for a later source switch.
+  // Software ADSR keeps the AY routing values so switching back restores them.
   bool softwareEnvelope{};
   int attackMs{5}, decayMs{100}, sustain{10}, releaseMs{150};
   double volume{1.};

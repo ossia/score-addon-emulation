@@ -6,6 +6,7 @@
 // of the same name, then the default library of a score install.
 #include <Process/Preset.hpp>
 #include <Process/ProcessList.hpp>
+#include <score/serialization/JSONVisitor.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <QDir>
 #include <QStandardPaths>
@@ -47,5 +48,31 @@ inline std::shared_ptr<Process::Preset> loadPreset(
     const Process::ProcessFactoryList& factories, const QDir& folder, const QString& name)
 {
   return Process::Preset::fromFile(factories, folder.filePath(name + QStringLiteral(".scp")));
+}
+
+// Preset data with the stored value of one port replaced, or the port left out
+// when the value is empty: in a control array, or in the "Controls" member of
+// a preset object.
+inline QByteArray withControl(const QByteArray& data, int port, const ossia::value& value = {})
+{
+  auto json = readJson(data);
+  auto& controls = json.IsArray() ? static_cast<rapidjson::Value&>(json) : json["Controls"];
+  rapidjson::Document replacement;
+  if(value.valid())
+  {
+    JSONReader stored;
+    stored.readFrom(value);
+    replacement = readJson(stored.toByteArray());
+  }
+  for(auto it = controls.Begin(); it != controls.End();)
+  {
+    if((*it)[0].GetInt() != port) { ++it; continue; }
+    if(!value.valid()) { it = controls.Erase(it); continue; }
+    (*it)[1].CopyFrom(replacement, json.GetAllocator());
+    ++it;
+  }
+  JSONReader result;
+  json.Accept(result.stream);
+  return result.toByteArray();
 }
 }

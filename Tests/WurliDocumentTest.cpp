@@ -82,7 +82,7 @@ TEST_CASE("Wurlitzer native semantic controls round-trip JSON and binary documen
   });
 }
 
-TEST_CASE("Wurlitzer boosted Volume round-trips without scaling old values or Amplifier", "[emulation][wurli][document][preset]")
+TEST_CASE("Wurlitzer boosted Volume round-trips its domain without scaling values or Amplifier", "[emulation][wurli][document][preset]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx); REQUIRE(doc);
@@ -90,7 +90,6 @@ TEST_CASE("Wurlitzer boosted Volume round-trips without scaling old values or Am
     auto& model = static_cast<ProcessModel&>(*base);
     for(float gain : {0.f, .375f, 1.f, 4.5f, Emulation::MaxVolume}) {
       control(model, Volume).setValue(gain); control(model, Volume).setInit(.625f);
-      control(model, Volume).setDomain(ossia::make_domain(0.f, gain <= 1.f ? 1.f : Emulation::MaxVolume));
       const auto expected = model.settings(); REQUIRE(expected.volume == gain);
       const auto json = toValue(score::marshall<JSONObject>(*base));
       JSONObject::Deserializer reader{json}; ProcessModel restored{reader, nullptr};
@@ -156,10 +155,14 @@ TEST_CASE("Wurlitzer original native presets load atomically and undo restores a
     const auto saved = model.savePreset(); const auto before = model.settings();
     int changes{};
     const auto connection = QObject::connect(&model, &ProcessModel::settingsChanged, &model, [&] { ++changes; });
-    for(const char* malformed : {"{}", "[[1,{\"Float\":0.1}],[6,{\"Int\":4}]]",
-        "[[1,{\"Float\":0.1}],[1,{\"Float\":0.2}]]", "[[5,{\"Float\":1}]]", "[[1,{\"Float\":33}]]", "[[1,{\"Float\":-0.1}]]", "[[1]]",
-        "[[7,{\"Int\":3}]]", "[[7,{\"Float\":1}]]"}) {
-      auto invalid = saved; invalid.data = QByteArray{malformed}; model.loadPreset(invalid);
+    using Emulation::Test::withControl;
+    for(const QByteArray& malformed : {QByteArray{"{}"}, QByteArray{"[[1]]"},
+        QByteArray{"[[1,{\"Float\":0.1}],[1,{\"Float\":0.2}]]"},
+        withControl(saved.data, VelocityCurve + 1, 4), withControl(saved.data, Correction + 1, 1.f),
+        withControl(saved.data, Volume + 1, 33.f), withControl(saved.data, Volume + 1, -.1f),
+        withControl(saved.data, VoiceAllocation + 1, 3), withControl(saved.data, VoiceAllocation + 1, 1.f),
+        withControl(saved.data, VoiceAllocation + 1)}) {
+      auto invalid = saved; invalid.data = malformed; model.loadPreset(invalid);
       CHECK(model.settings() == before); CHECK(changes == 0); CHECK_FALSE(model.error().isEmpty());
       CHECK(ossia::convert<float>(control(model, Volume).value()) == before.volume);
     }
@@ -305,43 +308,6 @@ TEST_CASE("Wurlitzer authored edits and preset recall cannot clear preparation o
     CHECK(model.error() == runtime);
     model.setEngineError({});
     CHECK(model.error().isEmpty());
-  });
-}
-
-TEST_CASE("Wurlitzer legacy documents append Poly allocation without changing saved controls", "[emulation][wurli][document][allocation]")
-{
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
-    auto* doc = score::test::new_document(ctx); REQUIRE(doc);
-    auto* base = score::test::add_process(*doc, QString::fromLatin1(uuid), {}); REQUIRE(base);
-    auto& model = static_cast<ProcessModel&>(*base);
-    control(model, Volume).setValue(.35f);
-    control(model, VelocityCurve).setValue(3);
-    const auto expected = model.settings();
-    auto json = toValue(score::marshall<JSONObject>(*base));
-    json["Schema"].SetInt(1); json["Inlets"].PopBack();
-    JSONObject::Deserializer reader{json}; ProcessModel restored{reader, nullptr};
-    auto ports = model.inlets(); ports.pop_back();
-    QByteArray bytes; DataStream::Serializer writer{&bytes};
-    TSerializer<DataStream, score::Entity<Process::ProcessModel>>::readFrom(writer, model);
-    writer.read(static_cast<const Process::ProcessModel&>(model));
-    writer.m_stream << quint32{1} << QStringLiteral("openwurli") << QStringLiteral("200A");
-    readPorts(writer, ports, model.outlets()); writer.insertDelimiter();
-    DataStream::Deserializer binaryReader{bytes}; ProcessModel binary{binaryReader, nullptr};
-    for(auto* copy : {&restored, &binary}) {
-      CHECK(copy->settings() == expected);
-      REQUIRE(copy->inlets().size() == ControlCount + 1);
-      CHECK(control(*copy, VoiceAllocation).id().val() == 7);
-      CHECK(control(*copy, VoiceAllocation).value() == ossia::value{1});
-      control(*copy, VoiceAllocation).setValue(0);
-      CHECK(copy->settings().voiceAllocation == Allocation::Mono);
-      const auto preset = copy->savePreset();
-      control(*copy, VoiceAllocation).setValue(2);
-      copy->loadPreset(preset);
-      CHECK(copy->settings().voiceAllocation == Allocation::Mono);
-      control(*copy, VoiceAllocation).setValue(3);
-      CHECK(copy->settings().voiceAllocation == Allocation::Mono);
-      CHECK_FALSE(copy->error().isEmpty());
-    }
   });
 }
 

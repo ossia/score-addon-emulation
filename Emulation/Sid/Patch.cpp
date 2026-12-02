@@ -115,18 +115,16 @@ std::vector<uint8_t> encodePatch(const Patch& p)
 {
   if(const char* e = validate(p)) throw std::runtime_error(e);
   std::vector<uint8_t> bytes;
-  bytes.reserve(8 + ControlCount * 8);
+  bytes.reserve(ControlCount * 8);
   auto put = [&](uint64_t v) { for(int b = 0; b < 8; ++b) bytes.push_back(uint8_t(v >> (8 * b))); };
-  put(1);
   for(int c = 0; c < ControlCount; ++c) put(std::bit_cast<uint64_t>(controlValue(p, c)));
   return bytes;
 }
 Patch decodePatch(std::span<const uint8_t> bytes)
 {
-  if(bytes.size() != 8 + ControlCount * 8) throw std::runtime_error("Invalid SID semantic patch size.");
+  if(bytes.size() != ControlCount * 8) throw std::runtime_error("Invalid SID semantic patch size.");
   std::size_t pos{};
   auto get = [&] { uint64_t v{}; for(int b = 0; b < 8; ++b) v |= uint64_t(bytes[pos++]) << (8 * b); return v; };
-  if(get() != 1) throw std::runtime_error("Unsupported SID semantic patch version.");
   Patch p;
   for(int c = 0; c < ControlCount; ++c)
     if(!setControl(p, c, std::bit_cast<double>(get()))) throw std::runtime_error("Invalid SID semantic patch parameter.");

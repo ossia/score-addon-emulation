@@ -112,7 +112,7 @@ TEST_CASE("LA document binary and JSON preserve native timbres, ROM hashes, sele
   });
 }
 
-TEST_CASE("LA native Volume round-trips boost and migrates old domains without ROMs", "[emulation][la][document][preset]")
+TEST_CASE("LA native Volume round-trips boost and its domain without ROMs", "[emulation][la][document][preset]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx); REQUIRE(doc);
@@ -120,7 +120,6 @@ TEST_CASE("LA native Volume round-trips boost and migrates old domains without R
     auto& model = static_cast<ProcessModel&>(*base);
     for(float gain : {0.f, .375f, 1.f, 4.5f, Emulation::MaxVolume}) {
       control(model, Volume).setValue(gain); control(model, Volume).setInit(.625f);
-      control(model, Volume).setDomain(ossia::make_domain(0.f, gain <= 1.f ? 1.f : Emulation::MaxVolume));
       const auto expected = model.patch(); REQUIRE(expected.volume == gain);
       const auto json = toValue(score::marshall<JSONObject>(*base));
       JSONObject::Deserializer reader{json}; ProcessModel restored{reader, nullptr};
@@ -367,7 +366,7 @@ TEST_CASE("LA ROM references are visible read-only assets and survive consolidat
     CHECK(model.patch() == expected);
     CHECK(Process::reanchorProjectFiles(doc->context()) == 0);
 
-    // Legacy absolute or relative preset references never replace the local
+    // Absolute or relative ROM references in a preset never replace the local
     // setup; their hashes remain sound provenance, independent of Save As.
     auto preset = model.savePreset();
     auto object = QJsonDocument::fromJson(preset.data).object();
@@ -503,51 +502,6 @@ TEST_CASE("LA native bank undo retains destination programs and the selected mem
   });
 }
 
-TEST_CASE("LA MIDI and centered labels retain native automation values through old port migration", "[emulation][la][document]")
-{
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
-    auto* doc = score::test::new_document(ctx); REQUIRE(doc);
-    auto* base = score::test::add_process(*doc, QString::fromLatin1(uuid), {}); REQUIRE(base);
-    auto& model = static_cast<ProcessModel&>(*base);
-    const int channel = partControl(0, Channel);
-    Process::IntSlider legacy{0, 16, 1, QStringLiteral("Part 1 Channel"), Id<Process::Port>{channel + 1}, nullptr};
-    legacy.setExposed(QStringLiteral("my-midi-routing"));
-    legacy.setDescription(QStringLiteral("Authored routing"));
-    legacy.setScriptable(false);
-    const auto check = [&](ProcessModel& restored) {
-      auto* selector = qobject_cast<Process::ComboBox*>(&control(restored, channel)); REQUIRE(selector);
-      CHECK(selector->exposed() == legacy.exposed());
-      CHECK(selector->description() == legacy.description());
-      CHECK(selector->scriptable() == legacy.scriptable());
-      CHECK(selector->alternatives[0].first == QStringLiteral("1"));
-      CHECK(selector->alternatives[15].first == QStringLiteral("16"));
-      CHECK(selector->alternatives[16].first == QStringLiteral("Off"));
-      for(int value : {0, 15, 16})
-      {
-        selector->setValue(selector->alternatives[value].second);
-        CHECK(restored.patch().values[channel] == value);
-      }
-      auto* tuning = qobject_cast<Process::ComboBox*>(&control(restored, partControl(0, FineTune))); REQUIRE(tuning);
-      CHECK(tuning->alternatives[50].first == QStringLiteral("0 cents"));
-      tuning->setValue(tuning->alternatives[0].second);
-      CHECK(restored.patch().values[partControl(0, FineTune)] == 0);
-    };
-    auto json = toValue(score::marshall<JSONObject>(*base));
-    auto oldPort = toValue(score::marshall<JSONObject>(static_cast<const Process::Inlet&>(legacy)));
-    json["Inlets"][channel + 1].CopyFrom(oldPort, json.GetAllocator());
-    JSONObject::Deserializer reader{json}; ProcessModel restored{reader, nullptr}; check(restored);
-    auto ports = model.inlets(); ports[channel + 1] = &legacy;
-    const auto encoded = encodePatch(model.patch());
-    const QByteArray patch{reinterpret_cast<const char*>(encoded.data()), qsizetype(encoded.size())};
-    QByteArray bytes; DataStream::Serializer writer{&bytes};
-    TSerializer<DataStream, score::Entity<Process::ProcessModel>>::readFrom(writer, model);
-    writer.read(static_cast<const Process::ProcessModel&>(model));
-    writer.m_stream << quint32{1} << QStringLiteral("munt") << patch;
-    readPorts(writer, ports, model.outlets()); writer.insertDelimiter();
-    DataStream::Deserializer binaryReader{bytes}; ProcessModel binary{binaryReader, nullptr}; check(binary);
-  });
-}
-
 TEST_CASE("LA partial enables preserve other bits and timbres through native undo", "[emulation][la][document]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
@@ -601,7 +555,7 @@ TEST_CASE("LA presets retain local resources and successful edits cannot clear r
     foreign->controlPath = "someone-else/control.rom"; foreign->pcmPath = "someone-else/pcm.rom";
     foreign->controlHash = std::string(40, 'c'); sound.roms = foreign;
     const auto encoded = encodePatch(sound);
-    json[QStringLiteral("Schema")] = 1; // Legacy preset with embedded references, no KeepROMs escape hatch.
+    // A preset carrying someone else's ROM paths keeps the local pair.
     json[QStringLiteral("Patch")] = QString::fromLatin1(QByteArray{reinterpret_cast<const char*>(encoded.data()), qsizetype(encoded.size())}.toBase64());
     preset.data = QJsonDocument{json}.toJson(); model.loadPreset(preset);
     CHECK(model.patch().roms == refs);
@@ -867,47 +821,6 @@ TEST_CASE("LA allocation is a persisted automatable control with native undo", "
       REQUIRE(sink.data.get_data().size() == 1);
       CHECK(sink.data.get_data().front().value == ossia::value{mode});
       CHECK(sink.data.get_data().front().timestamp == 17);
-    }
-  });
-}
-
-TEST_CASE("LA legacy documents append allocation without renumbering authored routes", "[emulation][la][document][allocation]")
-{
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
-    auto* doc = score::test::new_document(ctx); REQUIRE(doc);
-    auto* base = score::test::add_process(*doc, QString::fromLatin1(uuid), {}); REQUIRE(base);
-    auto& model = static_cast<ProcessModel&>(*base);
-    control(model, partControl(0, Channel)).setValue(7);
-    control(model, partControl(1, Channel)).setValue(7);
-    control(model, RhythmChannel).setValue(7);
-    auto encoded = encodePatch(model.patch());
-    encoded[3] = '2';
-    encoded.resize(encoded.size() - 4);
-    const QByteArray patch{reinterpret_cast<const char*>(encoded.data()), qsizetype(encoded.size())};
-    auto json = toValue(score::marshall<JSONObject>(*base));
-    json["Inlets"].PopBack();
-    const auto base64 = patch.toBase64();
-    json["Patch"].SetString(base64.constData(), base64.size(), json.GetAllocator());
-    JSONObject::Deserializer reader{json};
-    ProcessModel restored{reader, nullptr};
-    auto ports = model.inlets(); ports.pop_back();
-    QByteArray bytes;
-    DataStream::Serializer writer{&bytes};
-    TSerializer<DataStream, score::Entity<Process::ProcessModel>>::readFrom(writer, model);
-    writer.read(static_cast<const Process::ProcessModel&>(model));
-    writer.m_stream << quint32{1} << QStringLiteral("munt") << patch;
-    readPorts(writer, ports, model.outlets()); writer.insertDelimiter();
-    DataStream::Deserializer binaryReader{bytes};
-    ProcessModel binary{binaryReader, nullptr};
-    for(auto* copy : {&restored, &binary})
-    {
-      CHECK(copy->patch() == model.patch());
-      REQUIRE(copy->inlets().size() == ControlCount + 1);
-      CHECK(control(*copy, VoiceAllocation).value() == ossia::value{1});
-      CHECK(control(*copy, partControl(1, Channel)).id().val() == partControl(1, Channel) + 1);
-      control(*copy, VoiceAllocation).setValue(0);
-      CHECK(copy->patch().allocation == Allocation::Mono);
-      CHECK(copy->patch().values == model.patch().values);
     }
   });
 }

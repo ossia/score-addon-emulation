@@ -164,7 +164,6 @@ std::vector<uint8_t> encodePatch(const Patch& p)
   out.reserve(17000);
   const auto u32 = [&](uint32_t v) { for(int i = 0; i < 4; ++i) out.push_back(uint8_t(v >> (8 * i))); };
   const auto text = [&](const std::string& s) { u32(uint32_t(s.size())); out.insert(out.end(), s.begin(), s.end()); };
-  u32(0x33414c53); // SLA3; SLA1/SLA2 retain native Poly allocation on read.
   text(p.roms->controlPath); text(p.roms->pcmPath); text(p.roms->controlHash); text(p.roms->pcmHash);
   const auto gain = std::bit_cast<uint64_t>(p.volume); u32(uint32_t(gain)); u32(uint32_t(gain >> 32));
   for(auto v : p.values) u32(uint32_t(v));
@@ -186,42 +185,25 @@ Patch decodePatch(std::span<const uint8_t> in)
     if(size > 32768 || size > in.size() - at) throw std::runtime_error("Invalid LA ROM reference length.");
     std::string s{reinterpret_cast<const char*>(in.data() + at), size}; at += size; return s;
   };
-  const auto schema = u32();
-  if(schema != 0x31414c53 && schema != 0x32414c53 && schema != 0x33414c53) throw std::runtime_error("Unsupported LA state schema.");
   Patch p;
   auto roms = std::make_shared<RomReferences>();
   roms->controlPath = text(); roms->pcmPath = text(); roms->controlHash = text(); roms->pcmHash = text(); p.roms = roms;
   uint64_t gain = u32(); gain |= uint64_t(u32()) << 32; p.volume = std::bit_cast<double>(gain);
   for(auto& v : p.values) { const auto n = u32(); if(n > 127) throw std::runtime_error("Invalid LA control value."); v = int(n); }
-  if(schema != 0x31414c53)
+  for(auto& banks : p.bankPrograms) for(auto& program : banks)
   {
-    for(auto& banks : p.bankPrograms) for(auto& program : banks)
-    {
-      const auto n = u32();
-      if(n > 127) throw std::runtime_error("Invalid LA remembered program.");
-      program = int(n);
-    }
-    auto hashes = std::make_shared<RomHashes>();
-    for(auto& hash : *hashes) hash = text();
-    p.soundROMHashes = std::move(hashes);
+    const auto n = u32();
+    if(n > 127) throw std::runtime_error("Invalid LA remembered program.");
+    program = int(n);
   }
-  else
-  {
-    for(int part = 0; part < 8; ++part)
-    {
-      const int bank = p.values[partControl(part, Bank)];
-      if(bank > 4) throw std::runtime_error("Invalid LA bank.");
-      p.bankPrograms[part][bank] = p.values[partControl(part, Program)];
-    }
-  }
-  if(in.size() - at != 64 * 246 + (schema == 0x33414c53 ? 4 : 0)) throw std::runtime_error("Invalid LA timbre bank length.");
+  auto hashes = std::make_shared<RomHashes>();
+  for(auto& hash : *hashes) hash = text();
+  p.soundROMHashes = std::move(hashes);
+  if(in.size() - at != 64 * 246 + 4) throw std::runtime_error("Invalid LA timbre bank length.");
   for(auto& t : p.timbres) { std::copy_n(in.begin() + at, t.size(), t.begin()); at += t.size(); }
-  if(schema == 0x33414c53)
-  {
-    const auto allocation = u32();
-    if(allocation > 2) throw std::runtime_error("Invalid LA voice allocation.");
-    p.allocation = Allocation(allocation);
-  }
+  const auto allocation = u32();
+  if(allocation > 2) throw std::runtime_error("Invalid LA voice allocation.");
+  p.allocation = Allocation(allocation);
   if(const auto* e = validate(p)) throw std::runtime_error(e);
   return p;
 }

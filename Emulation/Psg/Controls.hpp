@@ -3,6 +3,5 @@
 #include <Process/Dataflow/WidgetInlets.hpp>
 #include <vector>
 namespace Emulation::Psg {
-void updateAllocationControl(Process::ControlInlet&);
 std::vector<Process::ControlInlet*> makeControls(QObject*);
 }

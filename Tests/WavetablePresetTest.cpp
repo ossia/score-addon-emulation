@@ -10,6 +10,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QDir>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <vector>
@@ -104,7 +105,7 @@ TEST_CASE("Every shipped wavetable preset contains canonical single-frame sample
     auto* base = score::test::add_process(*document, QStringLiteral("989bc228-c2e7-40a8-a56e-4700b946d864"), {}); REQUIRE(base);
     auto& model = static_cast<ProcessModel&>(*base);
     const auto files = folder.entryList({"*.scp"}, QDir::Files);
-    REQUIRE(files.size() == 13);
+    REQUIRE(files.size() == 22);
     for(const auto& name : files) {
       CAPTURE(name.toStdString());
       auto preset = Emulation::Test::loadPreset(ctx.interfaces<Process::ProcessFactoryList>(), folder, QFileInfo{name}.completeBaseName()); REQUIRE(preset);
@@ -131,6 +132,77 @@ TEST_CASE("Every shipped wavetable preset contains canonical single-frame sample
       for(int ch = 0; ch < 6; ++ch)
         CHECK(static_cast<Process::ControlInlet*>(restored.inlets()[channelControl(ch, Wave) + 1])->value()
             == static_cast<Process::ControlInlet*>(model.inlets()[channelControl(ch, Wave) + 1])->value());
+    }
+  });
+}
+
+TEST_CASE("Every shipped wavetable preset sounds at a shared loudness without clipping", "[emulation][wavetable][preset][level]")
+{
+  const auto folder = Emulation::Test::presetFolder(QStringLiteral("SiCC"));
+  score::test::run_in_app([&](const score::GUIApplicationContext& ctx) {
+    auto* document = score::test::new_document(ctx); REQUIRE(document);
+    auto* base = score::test::add_process(*document, QStringLiteral("989bc228-c2e7-40a8-a56e-4700b946d864"), {}); REQUIRE(base);
+    auto& model = static_cast<ProcessModel&>(*base);
+    const auto files = folder.entryList({"*.scp"}, QDir::Files, QDir::Name);
+    std::vector<double> levels;
+    for(const auto& name : files) {
+      CAPTURE(name.toStdString());
+      auto preset = Emulation::Test::loadPreset(ctx.interfaces<Process::ProcessFactoryList>(), folder, QFileInfo{name}.completeBaseName()); REQUIRE(preset);
+      REQUIRE(preset->key.key == UuidKey<Process::ProcessModel>::fromString(QStringLiteral("989bc228-c2e7-40a8-a56e-4700b946d864")));
+      model.loadPreset(*preset); REQUIRE(model.error().isEmpty());
+      const auto settings = model.settings();
+      // A MIDI channel preset plays one role per channel: each enabled one must sound.
+      std::vector<int> channels{0};
+      if(settings.assignment == Assignment::Fixed) {
+        channels.clear();
+        for(int ch = 0; ch < (settings.model == Model::HuC6280 ? 6 : 5); ++ch)
+          if(settings.channels[ch].enabled) channels.push_back(ch);
+      }
+      double loudest{};
+      for(int ch : channels) {
+        CAPTURE(ch);
+        Engine engine{48000., settings};
+        const std::array<uint8_t, 3> on{uint8_t(0x90 | ch), 57, 127};
+        engine.midi(on); REQUIRE_FALSE(engine.error());
+        std::vector<double> left(12000), right(12000);
+        engine.render(left.data(), right.data(), left.size());
+        double sum{}, peak{};
+        for(std::size_t i = 0; i < left.size(); ++i) {
+          sum += left[i] * left[i] + right[i] * right[i];
+          peak = std::max({peak, std::abs(left[i]), std::abs(right[i])});
+        }
+        const double rms = std::sqrt(sum / (2. * left.size()));
+        CAPTURE(20. * std::log10(rms));
+        // Silent below -50 dBFS RMS; clipping at full scale.
+        CHECK(rms > 0.00316);
+        CHECK(peak < 1.);
+        loudest = std::max(loudest, rms);
+      }
+      // Three held notes, as a chord or a fast arpeggio's overlap, do not clip.
+      if(settings.assignment != Assignment::Fixed) {
+        Engine engine{48000., settings};
+        for(int key : {57, 61, 64}) {
+          const std::array<uint8_t, 3> on{0x90, uint8_t(key), 127};
+          engine.midi(on);
+        }
+        std::vector<double> left(12000), right(12000);
+        engine.render(left.data(), right.data(), left.size());
+        double peak{};
+        for(std::size_t i = 0; i < left.size(); ++i) peak = std::max({peak, std::abs(left[i]), std::abs(right[i])});
+        CHECK(peak < 1.);
+      }
+      levels.push_back(loudest);
+    }
+    auto sorted = levels;
+    std::nth_element(sorted.begin(), sorted.begin() + sorted.size() / 2, sorted.end());
+    const double median = sorted[sorted.size() / 2];
+    for(std::size_t i = 0; i < levels.size(); ++i) {
+      CAPTURE(files[int(i)].toStdString());
+      const double db = 20. * std::log10(levels[i] / median);
+      CAPTURE(db);
+      // Choosing another preset from the browser does not jump in loudness
+      // by more than a mixer would need to correct: 6 dB either way.
+      CHECK(std::abs(db) < 6.);
     }
   });
 }

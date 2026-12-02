@@ -115,6 +115,6 @@ TEST_CASE("SIDérant library presets load on their ports", "[emulation][sid][pre
 TEST_CASE("Wurlie library presets load on their ports", "[emulation][wurli][preset][library]")
 { checkFolder<Emulation::Wurli::ProcessModel>(QStringLiteral("Wurlie"), "270d9ee2-2a2d-48fd-8bac-9e8ba73a5f4d", 8); }
 TEST_CASE("SiCC library presets load on their ports", "[emulation][wavetable][preset][library]")
-{ checkFolder<Emulation::Wavetable::ProcessModel>(QStringLiteral("SiCC"), "989bc228-c2e7-40a8-a56e-4700b946d864", 13); }
+{ checkFolder<Emulation::Wavetable::ProcessModel>(QStringLiteral("SiCC"), "989bc228-c2e7-40a8-a56e-4700b946d864", 22, true); }
 TEST_CASE("Consolated library presets load on their ports", "[emulation][apu][preset][library]")
 { checkFolder<Emulation::Apu::ProcessModel>(QStringLiteral("Consolated"), "28b1e0ab-e245-4a25-8fb6-d05e43bf6f08", 10); }

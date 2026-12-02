@@ -223,11 +223,17 @@ Engine::Engine(double rate, const Patch& patch) try : m{std::make_unique<Impl>()
   m->clock = patch.clock == Clock::Pal ? 985248. : 1022730.;
   m->chip = std::make_unique<reSIDfp::SID>();
   m->chip->setChipModel(patch.model == Model::Mos6581 ? reSIDfp::MOS6581 : reSIDfp::CSG8580);
+  if(!patch.backgroundNoise)
+  {
+    // Zero leakage rebuilds the DAC tables: an envelope at zero then outputs
+    // exactly zero instead of 0.75 % (6581) of a still-running oscillator.
+    m->chip->setDacLeakage(0.);
+    m->chip->setNoiseLevel(0);
+  }
   m->chip->setCombinedWaveforms(static_cast<reSIDfp::CombinedWaveforms>(patch.combinedStrength));
   if(patch.model == Model::Mos6581) m->chip->setFilter6581Curve(patch.filterCurve / 100.);
   else m->chip->setFilter8580Curve(patch.filterCurve / 100.);
   // Do not call setFilter6581Range / set6581caps: they mutate a shared upstream singleton.
-  // Keep upstream's default dither: its zero-noise setter has a negative shift at this pin.
   m->chip->setSamplingParameters(m->clock, reSIDfp::RESAMPLE, rate);
   m->registers();
 }

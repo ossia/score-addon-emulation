@@ -22,9 +22,12 @@ void updateControlMetadata(Process::ControlInlet& inlet, int c)
     case Resonance: rename(QStringLiteral("Resonance"), QStringLiteral("Filter resonance")); break;
     case FilterCurve: rename(QStringLiteral("Filter curve"), QStringLiteral("Filter calibration")); break;
     case CombinedStrength: rename(QStringLiteral("Combined waves"), QStringLiteral("Combined waveform strength")); break;
+    case BackgroundNoise:
+      inlet.setDescription(QStringLiteral("The chip's analog hiss, and released oscillators faintly bleeding through the envelope DAC. Changing it prepares a new chip."));
+      break;
     default: break;
   }
-  if(c < OscillatorBase) return;
+  if(c < OscillatorBase || c >= OscillatorEnd) return;
   const int oscillator = (c - OscillatorBase) / OscillatorFieldCount;
   const auto field = OscillatorField((c - OscillatorBase) % OscillatorFieldCount);
   const auto name = [oscillator](const char* text) {
@@ -47,6 +50,13 @@ void updateControlMetadata(Process::ControlInlet& inlet, int c)
   else if(field == Sync || field == Ring)
     inlet.setDescription(QStringLiteral("Osc %1 to Osc %2%3").arg((oscillator + 2) % 3 + 1)
         .arg(oscillator + 1).arg(field == Ring ? QStringLiteral(" (triangle ring modulation)") : QStringLiteral(" (hard sync)")));
+}
+Process::ControlInlet* makeBackgroundNoiseControl(QObject* parent)
+{
+  auto* inlet = new Process::Toggle{defaultPatch().backgroundNoise, QStringLiteral("Background noise"),
+      Id<Process::Port>{BackgroundNoise + 1}, parent};
+  updateControlMetadata(*inlet, BackgroundNoise);
+  return inlet;
 }
 std::vector<Process::ControlInlet*> makeControls(QObject* parent)
 {
@@ -96,6 +106,7 @@ std::vector<Process::ControlInlet*> makeControls(QObject* parent)
     integer(c(Semitones), -48, 48, name("semitones")); integer(c(Cents), -100, 100, name("cents"));
     toggle(c(FilterRoute), name("filter"));
   }
+  v[BackgroundNoise] = makeBackgroundNoiseControl(parent);
   return v;
 }
 }

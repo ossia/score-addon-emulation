@@ -77,9 +77,6 @@ struct Engine::Impl {
   };
   std::array<Owner,5> owners{};
   std::array<Channel,5> channels{};
-  // Input-channel FIFO ownership outlives a sound/routing transition. A new
-  // same-pitch note owes the old note-offs before its own release can stop it.
-  std::array<std::array<uint16_t,128>,5> held{};
   std::array<short,1024> pcm{};
   ~Impl() { if(gb) apu_quit(gb); }
   static int readDmc(void* p,nes_addr_t address) {
@@ -190,13 +187,10 @@ struct Engine::Impl {
     return roles;
   }
   void start(int roles,int channel,int note,int velocity) noexcept {
-    auto& count=held[channel][note];
     auto& c=channels[channel];
-    if(count==std::numeric_limits<uint16_t>::max()
-        ||c.order==std::numeric_limits<uint64_t>::max()) {
+    if(c.order==std::numeric_limits<uint64_t>::max()) {
       reset(); midiFailure="APU note ownership overflow; all roles stopped."; return;
     }
-    ++count;
     c.notes[note]={++c.order,velocity,false};
     each(roles,[&](int i){play(i,channel,note);});
   }
@@ -216,7 +210,10 @@ struct Engine::Impl {
   void release(int roles,int channel,int note) noexcept {
     auto& c=channels[channel];
     auto& n=c.notes[note];
-    if(held[channel][note]||!n.order)return;
+    // A note-off ends its key whatever note-ons preceded it: a key struck again
+    // from half-way sends a second note-on and one note-off, and a busy port
+    // may drop a note-off. Neither may leave the key owing a release.
+    if(!n.order)return;
     if(c.pedal)n.released=true;
     else { n={}; each(roles,[&](int i){if(owners[i].note==note)resume(i,channel);}); }
   }
@@ -233,8 +230,7 @@ struct Engine::Impl {
       }
       if(number==121)each(roles,[&](int i){if(i<3&&owners[i].note==previous[i])pitch(i,false);});
     } else if(number==120||number==123) {
-      // Cancel musical ownership, not the FIFO lifetimes still owed by the
-      // input device. A subsequent retrigger must survive those old note-offs.
+      // All notes off leaves pedal-held notes to the pedal; the rest stop.
       if(number==123&&c.pedal) {
         for(auto& n:c.notes)if(n.order)n.released=true;
       } else {
@@ -243,9 +239,9 @@ struct Engine::Impl {
       }
     }
   }
-  void reset(bool clearHeld=true) noexcept {
+  void reset(bool clearChannels=true) noexcept {
     owners={}; enables=0; frameCountdown=8192;
-    if(clearHeld) { held={}; channels={}; }
+    if(clearChannels) channels={};
     else for(auto& c:channels) { c.notes={}; c.order=0; }
     if(na) { na->reset(state.model==Model::NesPal,0); nb->clear(); nw(0x4017,0x40); }
     if(gb) {
@@ -291,8 +287,8 @@ bool Engine::configure(const Settings& s) noexcept {
   if(s.routing!=p.state.routing
       ||(s.routing==RoutingMode::Instrument&&s.sound!=p.state.sound)
       ||(s.routing==RoutingMode::Layer&&membership)) {
-    // Stop the old musical ownership without losing source-channel controllers
-    // or FIFO note-off debt. Old held notes must not become fallback candidates.
+    // Stop the old musical ownership without losing source-channel controllers.
+    // Old held notes must not become fallback candidates.
     p.reset(false);
   }
   if(nes(s.model)) {
@@ -323,20 +319,17 @@ void Engine::midi(std::span<const uint8_t> bytes) noexcept {
   if(int(bytes.size())<length||bytes[1]>127||(length==3&&bytes[2]>127)) { p.midiFailure="Malformed APU MIDI message."; return; }
   const int a=bytes[1],b=length==3?bytes[2]:0;
   static constexpr const char* unrouted="APU Mono and Layer accept channel 1; MIDI channel allocation addresses the model's physical roles.";
-  if(ch>=int(p.held.size())) {
+  if(ch>=int(p.channels.size())) {
     // No routing mode ever plays these channels: they owe no note-offs and
     // keep no controller state.
     p.midiFailure=kind==0x90&&b?unrouted:nullptr; return;
   }
   const bool noteOff=kind==0x80||(kind==0x90&&!b);
-  const bool owed=noteOff&&p.held[ch][a];
-  if(owed)--p.held[ch][a];
   const auto routing=p.state.routing;
   const bool line=routing!=RoutingMode::NativeMidi;
   const int role=routing==RoutingMode::Instrument?int(p.state.sound):ch;
   if((line&&ch!=0)||(!line&&role>=(nes(p.state.model)?5:4))) {
-    // Cleanup from a former native route must drain its debt even when that
-    // input channel is no longer a musical route. Only a dropped note is
+    // A former native route keeps its controllers. Only a dropped note is
     // worth reporting.
     if(kind==0xb0)p.controller(0,ch,a,b);
     else if(kind==0xe0)p.channels[ch].bend=(a|(b<<7))-8192;
@@ -344,10 +337,10 @@ void Engine::midi(std::span<const uint8_t> bytes) noexcept {
     return;
   }
   const int roles=routing==RoutingMode::Layer?p.layered():1<<role;
-  // An empty layer still owns its notes, so enabling a role later stays FIFO-correct.
+  // An empty layer still owns its notes, so enabling a role later releases them.
   p.midiFailure=kind==0x90&&b&&!roles?"APU Layer has no role in the layer.":nullptr;
   if(kind==0x90&&b) p.start(roles,ch,a,b);
-  else if(noteOff&&owed) p.release(roles,ch,a);
+  else if(noteOff) p.release(roles,ch,a);
   else if(kind==0xe0) { p.channels[ch].bend=(a|(b<<7))-8192; Impl::each(roles,[&](int i){if(i<3)p.pitch(i,false);}); }
   else if(kind==0xb0) p.controller(roles,ch,a,b);
 }

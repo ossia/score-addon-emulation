@@ -2,6 +2,7 @@
 #include <Emulation/Apu/Engine.hpp>
 #include <Emulation/Volume.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include "KeyboardSmash.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -69,15 +70,15 @@ TEST_CASE("APU clocks retain sample phase across arbitrary render partitions", "
     CHECK_FALSE(audible(render(isolated,1000).l));
   }
 }
-TEST_CASE("APU roles enforce physical resources and FIFO stolen-note lifetimes", "[emulation][apu]") {
+TEST_CASE("APU roles enforce physical resources and stolen notes owe nothing", "[emulation][apu]") {
   for(auto m:models) {
     Engine e; REQUIRE(e.prepare(48000,settings(m)));
     send(e,{0x90,60,127}); send(e,{0x90,60,90}); send(e,{0x90,64,127}); send(e,{0x90,60,127});
     REQUIRE(e.activeVoices()==1);
-    send(e,{0x80,60,0}); CHECK(e.activeVoices()==1);
-    send(e,{0x80,64,0}); CHECK(e.activeVoices()==1);
-    send(e,{0x80,60,0}); CHECK(e.activeVoices()==1);
-    send(e,{0xb0,64,127}); send(e,{0x80,60,0}); CHECK(e.activeVoices()==1);
+    send(e,{0x80,60,0}); CHECK(e.activeVoices()==1); // Falls back to 64.
+    send(e,{0x80,64,0}); CHECK(e.activeVoices()==0);
+    send(e,{0x80,60,0}); CHECK(e.activeVoices()==0);
+    send(e,{0x90,60,127}); send(e,{0xb0,64,127}); send(e,{0x80,60,0}); CHECK(e.activeVoices()==1);
     send(e,{0xb0,121,0}); CHECK(e.activeVoices()==0);
     send(e,{0x91,69,127}); send(e,{0xb1,64,127}); send(e,{0xb1,123,0}); CHECK(e.activeVoices()==1);
     send(e,{0xb1,64,0}); CHECK(e.activeVoices()==0);
@@ -308,7 +309,7 @@ TEST_CASE("APU Mono sound choice plays every physical role from channel one", "[
   }
 }
 
-TEST_CASE("APU routing transitions stop voices and preserve source-channel note-off debt", "[emulation][apu][routing]") {
+TEST_CASE("APU routing transitions stop voices and keep source-channel controllers", "[emulation][apu][routing]") {
   for(auto model:models) {
     Settings s;s.model=model;
     Engine e;REQUIRE(e.prepare(48000,s));
@@ -322,7 +323,7 @@ TEST_CASE("APU routing transitions stop voices and preserve source-channel note-
     s.sound=SoundRole::Pulse1;REQUIRE(e.configure(s));CHECK(e.activeVoices()==0);
     send(e,{0x90,60,127});
     s.routing=RoutingMode::NativeMidi;REQUIRE(e.configure(s));CHECK(e.activeVoices()==0);
-    send(e,{0x90,60,127});send(e,{0x80,60,0});CHECK(e.activeVoices()==1);
+    send(e,{0x90,60,127});CHECK(e.activeVoices()==1);
     send(e,{0x80,60,0});CHECK(e.activeVoices()==0);
     send(e,{0x91,64,127});
     s.sound=SoundRole::Noise;REQUIRE(e.configure(s));CHECK(e.activeVoices()==1); // Not musical in Native MIDI.
@@ -368,9 +369,7 @@ TEST_CASE("APU last-note fallback restores pitch and velocity on every monophoni
           send(*e,{on,60,37});send(*e,{on,64,105});send(*e,{on,67,90});send(*e,{on,64,68});
         }
         CHECK(render(played,1024)==render(reference,1024));
-        send(played,{off,64,0}); // First lifetime cannot stop the retrigger.
-        CHECK(render(played,1024)==render(reference,1024));
-        send(played,{off,64,0});send(reference,{on,67,90});
+        send(played,{off,64,0});send(reference,{on,67,90}); // One note-off ends the retriggered key.
         CHECK(played.activeVoices()==1);
         CHECK(render(played,1024)==render(reference,1024));
         send(played,{off,67,0});send(reference,{on,60,37});
@@ -403,7 +402,7 @@ TEST_CASE("APU released background notes cannot resurrect and sustain remains ch
   }
 }
 
-TEST_CASE("APU controller stops retain old FIFO debt without restoring cancelled fallback notes", "[emulation][apu][allocation]") {
+TEST_CASE("APU controller stops leave no note-off owed and never restore cancelled fallback notes", "[emulation][apu][allocation]") {
   for(auto model:models)
     for(auto allocation:{RoutingMode::Instrument,RoutingMode::NativeMidi})
       for(uint8_t cc:{120,123})for(bool pedal:{false,true}) {
@@ -415,9 +414,9 @@ TEST_CASE("APU controller stops retain old FIFO debt without restoring cancelled
         send(e,{0xb0,cc,0});
         CHECK(e.activeVoices()==(cc==123&&pedal?1:0));
         send(e,{0x90,60,100});send(e,{0x90,60,80});
-        send(e,{0x80,60,0});CHECK(e.activeVoices()==1);
-        send(e,{0x80,60,0});CHECK(e.activeVoices()==1);
-        send(e,{0xb0,64,0});CHECK(e.activeVoices()==1);
+        send(e,{0x80,60,0});CHECK(e.activeVoices()==(pedal?1:0));
+        send(e,{0x80,60,0});CHECK(e.activeVoices()==(pedal?1:0));
+        send(e,{0xb0,64,0});CHECK(e.activeVoices()==0);
         send(e,{0x80,60,0});CHECK(e.activeVoices()==0);
         send(e,{0x80,62,0});CHECK(e.activeVoices()==0);
       }
@@ -438,10 +437,10 @@ TEST_CASE("APU allocation changes keep channel bend and sustain but discard old 
     CHECK(render(played,4096)==render(reference,4096));
     send(played,{0x80,69,0});CHECK(played.activeVoices()==1);
     send(played,{0xb0,64,0});CHECK(played.activeVoices()==0);
-    // Cleanup on an inactive native channel must not erase its old note debt.
+    // Cleanup on a channel outside the routes keeps it playable afterwards.
     send(played,{0xb1,120,0});send(played,{0xb1,64,0});
     s.routing=RoutingMode::NativeMidi;REQUIRE(played.configure(s));
-    send(played,{0x91,67,80});send(played,{0x81,67,0});CHECK(played.activeVoices()==1);
+    send(played,{0x91,67,80});CHECK(played.activeVoices()==1);
     send(played,{0x81,67,0});CHECK(played.activeVoices()==0);
     send(played,{0x80,64,0});send(played,{0x80,60,0});CHECK(played.activeVoices()==0);
   }
@@ -588,5 +587,37 @@ TEST_CASE("APU Game Boy dependent controls are silent only while their switch is
     for(auto* e:{&a,&b,&c}) send(*e,{0x90,69,127});
     const auto reference=render(a,48000);
     CHECK(render(b,48000)==reference); CHECK(render(c,48000)==reference);
+  }
+}
+
+TEST_CASE("APU note-off ends its key whatever note-ons preceded it", "[emulation][apu][allocation]") {
+  for(auto model:models) for(auto routing:{RoutingMode::Instrument,RoutingMode::NativeMidi}) {
+    CAPTURE(int(model),int(routing));
+    auto s=settings(model);s.routing=routing;
+    Engine e;REQUIRE(e.prepare(48000,s));
+    // A key struck again from half-way sends a second note-on and one note-off.
+    send(e,{0x90,49,100});send(e,{0x90,49,90});send(e,{0x80,49,0});
+    CHECK(e.activeVoices()==0);
+    send(e,{0x90,49,100});CHECK(e.activeVoices()>0);
+    send(e,{0x80,49,0});CHECK(e.activeVoices()==0);
+  }
+}
+
+TEST_CASE("APU keys release normally after a keyboard smash", "[emulation][apu][allocation]") {
+  for(auto model:models) for(auto routing:{RoutingMode::Instrument,RoutingMode::NativeMidi}) {
+    CAPTURE(int(model),int(routing));
+    auto s=settings(model);s.routing=routing;
+    Engine e;REQUIRE(e.prepare(48000,s));
+    Emulation::Test::keyboardSmash(7,3000,0,
+        [&](const auto& m){e.midi(m);},[&](std::size_t n){render(e,int(n));});
+    // A key whose note-off was lost sounds until it is played again.
+    for(int n=21;n<=108;++n){send(e,{0x90,uint8_t(n),100});send(e,{0x80,uint8_t(n),0});}
+    CHECK(e.activeVoices()==0);
+    for(int n=36;n<=96;++n) {
+      CAPTURE(n);
+      send(e,{0x90,uint8_t(n),100});render(e,64);
+      CHECK(e.activeVoices()>0);
+      send(e,{0x80,uint8_t(n),0});CHECK(e.activeVoices()==0);
+    }
   }
 }

@@ -410,3 +410,31 @@ TEST_CASE("Wurlitzer All Notes Off honors latest sustained priority without losi
     render(e, 1024);
   }
 }
+namespace
+{
+double rms(const std::vector<double>& v, std::size_t from)
+{
+  double sum{};
+  for(std::size_t i = from; i < v.size(); ++i) sum += v[i] * v[i];
+  return std::sqrt(sum / double(v.size() - from));
+}
+}
+TEST_CASE("Wurlitzer every key falls silent after release with the default settings", "[emulation][wurli][release]")
+{
+  // Damped keys stop within half a second of their release. The 200A's top
+  // keys (MIDI 92 and up) have no damper and ring down by themselves, within
+  // two and a half seconds of the strike. -120 dBFS is far below anything
+  // audible and far above the idle circuit floor (about -166 dBFS).
+  const double rate = 48000.;
+  for(int note = 21; note <= 108; ++note)
+  {
+    CAPTURE(note);
+    Engine e{rate};
+    send(e, {0x90, uint8_t(note), 100});
+    REQUIRE(rms(render(e, std::size_t(rate / 5), 512), 0) > 1e-3);
+    send(e, {0x80, uint8_t(note), 0});
+    const auto tail = render(e, std::size_t(rate * (note < 92 ? .6 : 2.3)), 512);
+    CHECK(20. * std::log10(rms(tail, tail.size() - std::size_t(rate / 10)) + 1e-30) < -120.);
+    CHECK(e.activeVoices() == 0);
+  }
+}

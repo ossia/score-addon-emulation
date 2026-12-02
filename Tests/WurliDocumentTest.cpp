@@ -390,3 +390,40 @@ TEST_CASE("Wurlitzer allocation automation stops old voices at its sample and re
     run(); CHECK(retained->heldVoices() == 0);
   });
 }
+TEST_CASE("Wurlitzer A4 and its neighbours stop after release through a new process", "[emulation][wurli][execution][release]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx); REQUIRE(doc);
+    auto* base = score::test::add_process(*doc, QString::fromLatin1(uuid), {}); REQUIRE(base);
+    const auto defaults = static_cast<ProcessModel&>(*base).settings();
+    auto& plugin = doc->context().plugin<Execution::DocumentPlugin>();
+    plugin.reload(true, score::test::base_interval(*doc)); drain(plugin);
+    auto& state = *plugin.context().execState;
+    const int frames = state.bufferSize;
+    for(int note : {68, 69, 70}) {
+      CAPTURE(note);
+      Executor::Node node{state, defaults};
+      auto engine = std::make_shared<Engine>(state.sampleRate, defaults); node.install(engine); REQUIRE(node.ready());
+      double last{};
+      const auto run = [&](int blocks) {
+        for(int b = 0; b < blocks; ++b) {
+          state.samples_since_start += frames;
+          ossia::set_thread_pinned(ossia::thread_type::Audio, 0);
+          node.run(tokenFor(state, frames), ossia::exec_state_facade{&state});
+          ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+          node.midi->data.messages.clear();
+          double sum{};
+          for(double v : node.audio->data.channel(0)) sum += v * v;
+          last = std::sqrt(sum / frames);
+        }
+      };
+      node.midi->data.messages.push_back(libremidi::from_midi1::note_on(0, uint8_t(note), 100));
+      run(int(state.sampleRate / 2 / frames));
+      REQUIRE(last > 1e-3);
+      node.midi->data.messages.push_back(libremidi::from_midi1::note_off(0, uint8_t(note), 0));
+      run(int(state.sampleRate * 2 / frames));
+      CHECK(20. * std::log10(last + 1e-30) < -120.);
+      CHECK(node.error() == nullptr);
+    }
+  });
+}

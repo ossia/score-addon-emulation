@@ -11,10 +11,11 @@ namespace Emulation::Apu {
 // Stable port IDs: MIDI=0, controls=enumerator+1. Never reorder.
 enum Control : int { ChipModel, Clock, Volume, DmcFile, Wave, DmcAddress, DmcLength,
   DmcLevel, DmcLoop, RoleBase, RoleEnd = RoleBase + 5 * 16,
-  Routing = RoleEnd, Sound, ControlCount };
+  Routing = RoleEnd, Sound, LayerBase, LayerEnd = LayerBase + 5, ControlCount = LayerEnd };
 enum RoleField : int { Duty, Length, Level, EnvelopePeriod, LengthEnable, EnvelopeUp,
   SweepPeriod, SweepShift, SweepNegate, Rate, NoiseShort, Left, Right, Linear, EnvelopeEnable, SweepEnable, RoleFieldCount };
 constexpr int roleControl(int role, RoleField field) { return RoleBase + role * RoleFieldCount + field; }
+constexpr int layerControl(int role) { return LayerBase + role; }
 inline bool gameBoy(Model m) noexcept { return m == Model::Dmg || m == Model::Cgb; }
 inline void selectModel(Settings& s, Model m) noexcept {
   if(gameBoy(s.model)!=gameBoy(m)) {
@@ -40,9 +41,9 @@ inline int scalarMaximum(Model model,int c) noexcept {
   }
   switch(c) {
     case ChipModel:return 3;case Clock:return 20000000;case Volume:return int(MaxVolume);
-    case Routing:return 1;case Sound:return gameBoy(model)?3:4;
+    case Routing:return 2;case Sound:return gameBoy(model)?3:4;
     case DmcAddress:case DmcLength:return 255;case DmcLevel:return 127;
-    case DmcLoop:return 1;default:return 0;
+    case DmcLoop:return 1;default:return c>=LayerBase&&c<LayerEnd?1:0;
   }
 }
 inline double controlValue(const Settings& s, int c) noexcept {
@@ -58,6 +59,7 @@ inline double controlValue(const Settings& s, int c) noexcept {
       case EnvelopeEnable:return r.envelopeEnable; case SweepEnable:return r.sweepEnable;
     }
   }
+  if(c>=LayerBase && c<LayerEnd)return s.roles[c-LayerBase].layer;
   switch(c) { case ChipModel:return int(s.model); case Clock:return s.clock; case Volume:return s.volume;
     case Routing:return int(s.routing);case Sound:return int(s.sound);
     case DmcAddress:return s.dmcAddress; case DmcLength:return s.dmcLength;
@@ -84,6 +86,7 @@ inline bool setScalar(Settings& s,int c,double number) noexcept {
       case SweepEnable:if(v<0||v>1)return false;r.sweepEnable=v;break;
     } return true;
   }
+  if(c>=LayerBase && c<LayerEnd) { s.roles[c-LayerBase].layer=v; return true; }
   switch(c) { case ChipModel:if(v<0||v>3)return false;selectModel(s,Model(v));break;
     case Clock:s.clock=v;break; case Volume:s.volume=number;break;
     case Routing:s.routing=RoutingMode(v);break;case Sound:s.sound=SoundRole(v);break;
@@ -102,6 +105,7 @@ inline bool available(Model m,int c) noexcept {
   const bool gb=gameBoy(m);
   if(c==Wave)return gb;
   if(c>=DmcFile && c<=DmcLoop)return !gb;
+  if(c>=LayerBase && c<LayerEnd)return !gb || c-LayerBase<4;
   if(c<RoleBase||c>=RoleEnd)return true;
   const int role=(c-RoleBase)/RoleFieldCount,field=(c-RoleBase)%RoleFieldCount;
   if(role==4)return !gb && field==Rate;

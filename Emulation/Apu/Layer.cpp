@@ -90,6 +90,7 @@ private:
         if(!available(model,c))continue;
         b.control(grid,c,model);
       }
+      if(available(model,layerControl(role)))b.control(grid,layerControl(role),model);
       if(role==2&&gameBoy(model))b.control(page,Wave,model);
       if(role==4) {
         b.control(page,DmcFile,model);

@@ -43,7 +43,7 @@ TEST_CASE("APU default roles keep every Role default", "[emulation][apu]") {
   const Settings s;
   for(const auto* bank:{&s.roles,&s.inactiveRoles}) for(int i=0;i<5;++i) {
     CAPTURE(i);
-    Role expected; if(i==2) expected.level=1;
+    Role expected; if(i==2) expected.level=1; if(i==4) expected.layer=false;
     CHECK((*bank)[i]==expected);
     CHECK((*bank)[i].duty==2); CHECK((*bank)[i].rate==4); CHECK((*bank)[i].linear==127);
     CHECK((*bank)[i].left); CHECK((*bank)[i].right);
@@ -345,7 +345,7 @@ TEST_CASE("APU routing and architecture sound validation is atomic", "[emulation
     Engine e;REQUIRE(e.prepare(48000,accepted));send(e,{0x90,60,127});
     for(int field=0;field<3;++field) {
       auto rejected=accepted;
-      if(field==0)rejected.routing=RoutingMode(2);
+      if(field==0)rejected.routing=RoutingMode(3);
       if(field==1)rejected.sound=SoundRole(int(model)<2?5:4);
       if(field==2)rejected.inactiveSound=SoundRole(int(model)<2?4:5);
       CHECK_FALSE(e.configure(rejected));CHECK(e.settings()==accepted);CHECK(e.activeVoices()==1);
@@ -470,5 +470,123 @@ TEST_CASE("APU ignores channel housekeeping outside its routes without diagnosti
       CHECK(e.midiError()==reference);
       CHECK(e.activeVoices()==0);
     }
+  }
+}
+
+namespace {
+Settings layered(Model m) { auto s=settings(m); s.routing=RoutingMode::Layer; return s; }
+int roleCount(Model m) { return int(m)<2?5:4; }
+}
+TEST_CASE("APU Layer plays every layered role from one MIDI channel 1 note", "[emulation][apu][layer]") {
+  for(auto m:models) {
+    CAPTURE(int(m));
+    Engine e; REQUIRE(e.prepare(48000,layered(m)));
+    send(e,{0x90,69,127});
+    // The DMC sample is not pitched: layers leave it out until asked.
+    CHECK(e.activeVoices()==4);
+    const auto all=render(e,9600); CHECK(audible(all.l));
+    send(e,{0x80,69,0}); CHECK(e.activeVoices()==0);
+    // Each role contributes: dropping any one of them changes the sound.
+    for(int role=0;role<roleCount(m);++role) {
+      CAPTURE(role);
+      auto only=layered(m); for(int r=0;r<5;++r) only.roles[r].layer=r==role;
+      if(role==4) { only.dmcLoop=true; }
+      Engine solo; REQUIRE(solo.prepare(48000,only)); send(solo,{0x90,69,127});
+      CHECK(solo.activeVoices()==1); CHECK(audible(render(solo,9600).l));
+      auto without=layered(m); without.roles[role].layer=false;
+      if(role==4) { without.roles[4].layer=true; without.dmcLoop=true; }
+      Engine other,full; REQUIRE(other.prepare(48000,without)); REQUIRE(full.prepare(48000,layered(m)));
+      send(other,{0x90,69,127}); send(full,{0x90,69,127});
+      CHECK(render(other,9600)!=render(full,9600));
+    }
+    // Other channels never reach a layer.
+    Engine wrong; REQUIRE(wrong.prepare(48000,layered(m)));
+    wrong.midi(std::array<uint8_t,3>{0x91,69,127}); CHECK(wrong.midiError()!=nullptr); CHECK(wrong.activeVoices()==0);
+  }
+}
+TEST_CASE("APU Layer roles share last-note priority, held fallback and sustain", "[emulation][apu][layer]") {
+  for(auto m:models) {
+    CAPTURE(int(m));
+    // Pitched roles only, so the mixed signal has one fundamental.
+    auto s=layered(m); s.roles[3].layer=false;
+    Engine e; REQUIRE(e.prepare(48000,s));
+    send(e,{0x90,60,127}); send(e,{0x90,72,127}); CHECK(e.activeVoices()==3);
+    CHECK(std::abs(frequency(render(e,24000).l,48000)-523.25)<10.);
+    send(e,{0x80,72,0}); CHECK(e.activeVoices()==3);
+    CHECK(std::abs(frequency(render(e,24000).l,48000)-261.63)<6.);
+    send(e,{0xb0,64,127}); send(e,{0x80,60,0}); CHECK(e.activeVoices()==3);
+    send(e,{0xb0,64,0}); CHECK(e.activeVoices()==0);
+    // Bend moves every pitched role together.
+    send(e,{0x90,69,127}); send(e,{0xe0,0,127});
+    CHECK(std::abs(frequency(render(e,24000).l,48000)-493.9)<10.);
+  }
+}
+TEST_CASE("APU Layer membership edits stop the line and empty layers report notes", "[emulation][apu][layer]") {
+  for(auto m:models) {
+    auto s=layered(m); Engine e; REQUIRE(e.prepare(48000,s));
+    send(e,{0x90,60,127}); REQUIRE(e.activeVoices()==4);
+    s.roles[0].layer=false; REQUIRE(e.configure(s)); CHECK(e.activeVoices()==0);
+    send(e,{0x80,60,0}); send(e,{0x90,60,127}); CHECK(e.activeVoices()==3);
+    send(e,{0x80,60,0}); CHECK(e.activeVoices()==0);
+    for(auto& r:s.roles) r.layer=false; REQUIRE(e.configure(s));
+    e.midi(std::array<uint8_t,3>{0x90,60,127}); CHECK(e.midiError()!=nullptr); CHECK(e.activeVoices()==0);
+    send(e,{0x80,60,0});
+  }
+  // Routing values saved before Layer keep their meaning; unknown values are refused.
+  Settings s; CHECK(s.routing==RoutingMode::Instrument);
+  s.routing=RoutingMode(3); CHECK(validate(s)!=nullptr);
+  s.routing=RoutingMode::Layer; CHECK(validate(s)==nullptr);
+}
+TEST_CASE("APU Game Boy controls each change the sound unless hidden", "[emulation][apu][gameboy]") {
+  // A rendered difference proves a control is not redundant; identical renders
+  // prove the controls hidden on Game Boy have no effect there. Sweeps use a
+  // shift that keeps A4 below the 11-bit overflow that silences the channel.
+  // (The document test checks that available() hides exactly the second group.)
+  using Edit=void(*)(Role&);
+  struct Case { int role; const char* name; Edit before, edit; bool audibleChange; };
+  const auto none=[](Role&){};
+  const Case cases[]{
+    {0,"duty",none,[](Role& r){r.duty=0;},true},
+    {0,"level",none,[](Role& r){r.level=4;},true},
+    {0,"envelope period",none,[](Role& r){r.envelopePeriod=1;},true},
+    {0,"length enable",none,[](Role& r){r.lengthEnable=true;},true},
+    {0,"length preload",[](Role& r){r.lengthEnable=true;},[](Role& r){r.length=40;},true},
+    {0,"envelope up",[](Role& r){r.envelopePeriod=1;r.level=4;},[](Role& r){r.envelopeUp=true;},true},
+    {0,"sweep period",[](Role& r){r.sweepShift=3;},[](Role& r){r.sweepPeriod=1;},true},
+    {0,"sweep shift",[](Role& r){r.sweepPeriod=1;r.sweepShift=3;},[](Role& r){r.sweepShift=5;},true},
+    {0,"sweep subtract",[](Role& r){r.sweepPeriod=1;r.sweepShift=3;},[](Role& r){r.sweepNegate=true;},true},
+    {0,"left",none,[](Role& r){r.left=false;},true},
+    {0,"right",none,[](Role& r){r.right=false;},true},
+    {2,"wave level",none,[](Role& r){r.level=2;},true},
+    {2,"wave length preload",[](Role& r){r.lengthEnable=true;},[](Role& r){r.length=200;},true},
+    {3,"noise period code",none,[](Role& r){r.rate=40;},true},
+    {3,"short noise",none,[](Role& r){r.noiseShort=true;},true},
+    {3,"noise envelope period",none,[](Role& r){r.envelopePeriod=2;},true},
+    {0,"envelope enable",none,[](Role& r){r.envelopeEnable=true;},false},
+    {0,"sweep enable",none,[](Role& r){r.sweepEnable=true;},false},
+    {0,"linear reload",none,[](Role& r){r.linear=3;},false},
+    {1,"pulse 2 sweep",none,[](Role& r){r.sweepPeriod=2;r.sweepShift=2;},false},
+    {2,"wave duty",none,[](Role& r){r.duty=0;},false},
+    {2,"wave envelope period",none,[](Role& r){r.envelopePeriod=5;},false},
+    {3,"noise duty",none,[](Role& r){r.duty=0;},false},
+  };
+  for(auto m:{Model::Dmg,Model::Cgb}) for(const auto& c:cases) {
+    CAPTURE(int(m),c.role,c.name);
+    auto s=settings(m); c.before(s.roles[c.role]);
+    auto edited=s; c.edit(edited.roles[c.role]);
+    Engine a,b; REQUIRE(a.prepare(48000,s)); REQUIRE(b.prepare(48000,edited));
+    send(a,{uint8_t(0x90+c.role),69,127}); send(b,{uint8_t(0x90+c.role),69,127});
+    CHECK((render(a,48000)!=render(b,48000))==c.audibleChange);
+  }
+}
+TEST_CASE("APU Game Boy dependent controls are silent only while their switch is off", "[emulation][apu][gameboy]") {
+  // Length preload needs Length enable, Envelope up needs an envelope period.
+  // They are distinct registers fields, not duplicates of their switch.
+  for(auto m:{Model::Dmg,Model::Cgb}) {
+    auto s=settings(m),preload=s,up=s; preload.roles[0].length=40; up.roles[0].envelopeUp=true;
+    Engine a,b,c; REQUIRE(a.prepare(48000,s)); REQUIRE(b.prepare(48000,preload)); REQUIRE(c.prepare(48000,up));
+    for(auto* e:{&a,&b,&c}) send(*e,{0x90,69,127});
+    const auto reference=render(a,48000);
+    CHECK(render(b,48000)==reference); CHECK(render(c,48000)==reference);
   }
 }

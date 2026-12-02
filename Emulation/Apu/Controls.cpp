@@ -5,16 +5,22 @@
 namespace Emulation::Apu {
 namespace {
 Process::ComboBox* routingControl(QObject* parent) {
-  return new Process::ComboBox{{{"Mono",0},{"MIDI channel",1}},
+  return new Process::ComboBox{{{"Mono",0},{"MIDI channel",1},{"Layer",2}},
     0,"Voice allocation",Id<Process::Port>{Routing+1},parent};
 }
 Process::ComboBox* soundControl(QObject* parent) {
   return new Process::ComboBox{{{"Pulse 1",0},{"Pulse 2",1},{"Triangle",2},{"Noise",3},{"DMC",4}},
     0,"Sound",Id<Process::Port>{Sound+1},parent};
 }
+QString roleName(Model model,int role) {
+  return role==0?QStringLiteral("Pulse 1"):role==1?QStringLiteral("Pulse 2"):
+    role==2?(gameBoy(model)?QStringLiteral("Wave"):QStringLiteral("Triangle")):
+    role==3?QStringLiteral("Noise"):QStringLiteral("DMC");
+}
 }
 QString controlLabel(Model model,int c) {
   if(c==Routing)return QStringLiteral("Voice allocation");
+  if(c>=LayerBase&&c<LayerEnd)return QStringLiteral("In layer");
   if(c==Sound)return QStringLiteral("Sound");
   if(c>=RoleBase&&c<RoleEnd) {
     const int field=(c-RoleBase)%RoleFieldCount;
@@ -38,8 +44,8 @@ void updateControlMetadata(Process::ControlInlet& inlet,Model model,int c) {
   if(c==Routing) {
     rename(QStringLiteral("Routing"),QStringLiteral("Voice allocation"));
     if(auto* combo=qobject_cast<Process::ComboBox*>(&inlet))
-      combo->setAlternatives({{"Mono",0},{"MIDI channel",1}});
-    inlet.setDescription(QStringLiteral("Mono plays the selected Sound from MIDI channel 1. MIDI channel maps channels 1 to 5 (NES: pulse 1, pulse 2, triangle, noise, DMC) or 1 to 4 (Game Boy: pulse 1, pulse 2, wave, noise) to separate monophonic hardware roles. Each uses last-note priority and held-note fallback with the original velocity. Poly is unavailable: these hardware roles are not interchangeable voices. Sustain and pitch bend belong to the input MIDI channel."));
+      combo->setAlternatives({{"Mono",0},{"MIDI channel",1},{"Layer",2}});
+    inlet.setDescription(QStringLiteral("Mono plays the selected Sound from MIDI channel 1. MIDI channel maps channels 1 to 5 (NES: pulse 1, pulse 2, triangle, noise, DMC) or 1 to 4 (Game Boy: pulse 1, pulse 2, wave, noise) to separate monophonic hardware roles. Layer plays every role whose In layer is on together from MIDI channel 1, each with its own settings. Noise keeps its own period and the DMC its own sample in every allocation. Each uses last-note priority and held-note fallback with the original velocity. Poly is unavailable: these hardware roles are not interchangeable voices. Sustain and pitch bend belong to the input MIDI channel."));
   }
   if(c==Sound) {
     if(auto* combo=qobject_cast<Process::ComboBox*>(&inlet)) {
@@ -48,13 +54,17 @@ void updateControlMetadata(Process::ControlInlet& inlet,Model model,int c) {
       if(!gameBoy(model))choices.emplace_back("DMC",4);
       combo->setAlternatives(std::move(choices));
     }
-    inlet.setDescription(QStringLiteral("Mono sound on MIDI channel 1; remembered separately for NES and Game Boy. Editing tabs never select the played sound. Voice allocation changes and Mono sound changes stop voices and discard fallback notes, retaining MIDI channel controllers and outstanding note-off lifetimes; play again to restart. Sound does not affect MIDI channel allocation."));
+    inlet.setDescription(QStringLiteral("Mono sound on MIDI channel 1; remembered separately for NES and Game Boy. Editing tabs never select the played sound. Voice allocation changes and Mono sound changes stop voices and discard fallback notes, retaining MIDI channel controllers and outstanding note-off lifetimes; play again to restart. Sound does not affect MIDI channel or Layer allocation."));
+  }
+  if(c>=LayerBase&&c<LayerEnd) {
+    const int role=c-LayerBase;
+    for(const auto previousModel : {Model::NesNtsc,Model::Dmg})
+      rename(roleName(previousModel,role)+QStringLiteral(": In layer"),roleName(model,role)+QStringLiteral(": In layer"));
+    inlet.setDescription(QStringLiteral("Layer voice allocation plays this role with every note from MIDI channel 1."));
   }
   if(c>=RoleBase&&c<RoleEnd) {
     const int role=(c-RoleBase)/RoleFieldCount,field=(c-RoleBase)%RoleFieldCount;
-    const QString roleName=role==0?QStringLiteral("Pulse 1"):role==1?QStringLiteral("Pulse 2"):
-      role==2?(gameBoy(model)?QStringLiteral("Wave"):QStringLiteral("Triangle")):
-      role==3?QStringLiteral("Noise"):QStringLiteral("DMC");
+    const QString roleName=Apu::roleName(model,role);
     const auto name=roleName+QStringLiteral(": ")+controlLabel(model,c);
     for(const auto previousModel : {Model::NesNtsc,Model::Dmg}) {
       const auto previousRole=role==2
@@ -96,6 +106,11 @@ void updateControlMetadata(Process::ControlInlet& inlet,Model model,int c) {
     rename(QStringLiteral("Wave \u00b7 Shape"),QStringLiteral("Wave: Shape"));
   }
 }
+Process::ControlInlet* makeLayerControl(int role,QObject* parent) {
+  const Settings s;
+  return new Process::Toggle{s.roles[role].layer,roleName(s.model,role)+QStringLiteral(": In layer"),
+    Id<Process::Port>{layerControl(role)+1},parent};
+}
 std::vector<Process::ControlInlet*> makeControls(QObject* parent) {
   std::vector<Process::ControlInlet*> v(ControlCount); const Settings s;
   const auto id=[](int c){return Id<Process::Port>{c+1};};
@@ -126,6 +141,7 @@ std::vector<Process::ControlInlet*> makeControls(QObject* parent) {
     for(int f=0;f<RoleFieldCount;++f)
       v[roleControl(r,RoleField(f))]->setName(
           roleName+QStringLiteral(": ")+controlLabel(s.model,roleControl(r,RoleField(f))));
+    v[layerControl(r)]=makeLayerControl(r,parent);
   }
   for(int c=0;c<ControlCount;++c)updateControlMetadata(*v[c],s.model,c);
   return v;

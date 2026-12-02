@@ -120,9 +120,10 @@ TEST_CASE("APU semantic document state embeds all native roles wave and DMC", "[
       CHECK(binaryRestored.stateData()==p.stateData());checkAuthoredWave(binaryRestored,wave);
       for(auto* loaded:{&restored,&binaryRestored}) {
         auto* allocation=qobject_cast<Process::ComboBox*>(&control(*loaded,Routing));REQUIRE(allocation);
-        CHECK(allocation->id().val()==90);REQUIRE(allocation->count()==2);
+        CHECK(allocation->id().val()==90);REQUIRE(allocation->count()==3);
         CHECK(allocation->getValues()[0].second==ossia::value{0});
         CHECK(allocation->getValues()[1].second==ossia::value{1});
+        CHECK(allocation->getValues()[2].second==ossia::value{2});
         CHECK(allocation->value()==ossia::value{model%2});
         Engine engine;REQUIRE(engine.prepare(48000,loaded->settings(),loaded->dmc()));
         const auto channel=uint8_t(loaded->settings().routing==RoutingMode::Instrument
@@ -895,4 +896,52 @@ TEST_CASE("APU queued preset engines reject stale replies and retire on the cont
     CHECK_FALSE(destroyedOnAudio);
     node.reset();CHECK(destroyed==std::array<int,4>{1,1,1,1});
   });
+}
+
+TEST_CASE("APU Layer allocation and memberships round-trip documents", "[emulation][apu][document][layer]") {
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc=score::test::new_document(ctx);REQUIRE(doc);
+    auto* base=score::test::add_process(*doc,QString::fromLatin1(uuid),{});REQUIRE(base);
+    auto& p=static_cast<ProcessModel&>(*base);
+    REQUIRE(p.inlets().size()==std::size_t(ControlCount+1));
+    for(int r=0;r<5;++r) {
+      CAPTURE(r);
+      auto& toggle=control(p,layerControl(r));
+      CHECK(toggle.id().val()==layerControl(r)+1);
+      CHECK(toggle.value()==ossia::value{r<4});
+    }
+    CHECK(control(p,layerControl(0)).name()==QStringLiteral("Pulse 1: In layer"));
+    control(p,Routing).setValue(2);CHECK(p.settings().routing==RoutingMode::Layer);
+    control(p,layerControl(4)).setValue(true);CHECK(p.settings().roles[4].layer);
+    control(p,ChipModel).setValue(2);
+    CHECK(control(p,layerControl(2)).name()==QStringLiteral("Wave: In layer"));
+    CHECK_FALSE(available(p.settings().model,layerControl(4)));
+    control(p,layerControl(1)).setValue(false);
+    auto json=toValue(score::marshall<JSONObject>(*base));
+    JSONObject::Deserializer reader{json};ProcessModel copy{reader,nullptr};
+    CHECK(copy.settings()==p.settings());
+    CHECK_FALSE(copy.settings().roles[1].layer);
+    // Each architecture keeps its own memberships.
+    control(copy,ChipModel).setValue(0);
+    CHECK(copy.settings().roles[4].layer);CHECK(copy.settings().roles[1].layer);
+  });
+}
+TEST_CASE("APU hides exactly the Game Boy controls that have no Game Boy register", "[emulation][apu][gameboy]") {
+  for(auto m:{Model::Dmg,Model::Cgb}) {
+    for(int role=0;role<4;++role) for(int f=0;f<RoleFieldCount;++f) {
+      CAPTURE(int(m),role,f);
+      const bool shown=available(m,roleControl(role,RoleField(f)));
+      bool expected{};
+      switch(f) {
+        case Duty: expected=role<2; break;
+        case Length: case Level: case LengthEnable: case Left: case Right: expected=true; break;
+        case EnvelopePeriod: case EnvelopeUp: expected=role!=2; break;
+        case SweepPeriod: case SweepShift: case SweepNegate: expected=role==0; break;
+        case Rate: case NoiseShort: expected=role==3; break;
+        default: expected=false; break; // Linear, EnvelopeEnable, SweepEnable: NES only.
+      }
+      CHECK(shown==expected);
+    }
+    for(int f=0;f<RoleFieldCount;++f) CHECK_FALSE(available(m,roleControl(4,RoleField(f))));
+  }
 }

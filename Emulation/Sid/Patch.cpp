@@ -31,7 +31,7 @@ const char* validate(const Patch& p) noexcept
 bool sameSetup(const Patch& a, const Patch& b) noexcept
 {
   return a.model == b.model && a.clock == b.clock && a.filterCurve == b.filterCurve
-      && a.combinedStrength == b.combinedStrength;
+      && a.combinedStrength == b.combinedStrength && a.backgroundNoise == b.backgroundNoise;
 }
 double controlValue(const Patch& p, int c) noexcept
 {
@@ -48,9 +48,10 @@ double controlValue(const Patch& p, int c) noexcept
     case ChipVolume: return p.chipVolume;
     case Voice3Off: return p.voice3Off;
     case CombinedStrength: return p.combinedStrength;
+    case BackgroundNoise: return p.backgroundNoise;
     default: break;
   }
-  if(c < OscillatorBase || c >= ControlCount) return 0.;
+  if(c < OscillatorBase || c >= OscillatorEnd) return 0.;
   const auto& o = p.oscillators[(c - OscillatorBase) / OscillatorFieldCount];
   switch((c - OscillatorBase) % OscillatorFieldCount)
   {
@@ -90,6 +91,7 @@ bool setControl(Patch& p, int c, double value) noexcept
     case ChipVolume: p.chipVolume = v; return true;
     case Voice3Off: if(!boolean()) return false; p.voice3Off = bool(v); return true;
     case CombinedStrength: p.combinedStrength = v; return true;
+    case BackgroundNoise: if(!boolean()) return false; p.backgroundNoise = bool(v); return true;
     default: break;
   }
   auto& o = p.oscillators[(c - OscillatorBase) / OscillatorFieldCount];

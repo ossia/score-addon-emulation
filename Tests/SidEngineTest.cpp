@@ -438,3 +438,66 @@ TEST_CASE("SID allocation switches retain controllers and reject stale note-offs
   send(e, {0x94, 67, 100}); send(e, {0x84, 67, 0});
   CHECK(e.activeVoices() == 0);
 }
+namespace
+{
+// Default patch, one note held for half a second then released, then three
+// seconds of tail. Returns the tail after the release has fully decayed.
+std::vector<double> releasedTail(Model model, bool noise)
+{
+  auto p = defaultPatch(); p.model = model; p.backgroundNoise = noise;
+  Engine e{48000., p};
+  send(e, {0x90, 60, 100}); render(e, 24000);
+  send(e, {0x80, 60, 0}); render(e, 96000);
+  return render(e, 48000);
+}
+double acRms(const std::vector<double>& v)
+{
+  double mean{}; for(double x : v) mean += x; mean /= double(v.size());
+  double sum{}; for(double x : v) sum += (x - mean) * (x - mean);
+  return std::sqrt(sum / double(v.size()));
+}
+double mean(const std::vector<double>& v)
+{ double sum{}; for(double x : v) sum += x; return sum / double(v.size()); }
+}
+TEST_CASE("SID new instances fall silent after their notes", "[emulation][sid][noise]")
+{
+  CHECK_FALSE(defaultPatch().backgroundNoise);
+  for(auto model : {Model::Mos6581, Model::Csg8580})
+  {
+    CAPTURE(int(model));
+    const auto tail = releasedTail(model, defaultPatch().backgroundNoise);
+    // Below one 16-bit step: nothing is left but the external filter's
+    // fixed-point DC residue, which stays under 64 steps.
+    CHECK(acRms(tail) < 1. / 32768.);
+    CHECK(std::abs(mean(tail)) < 64. / 32768.);
+    // The analog hiss, by contrast, sits near -53 dBFS.
+    CHECK(acRms(releasedTail(model, true)) > 1e-3);
+  }
+}
+TEST_CASE("SID Background noise on renders exactly what the chip rendered before the switch", "[emulation][sid][noise]")
+{
+  // Hashes of the 16-bit chip output with libresidfp's own noise and DAC
+  // leakage: a half-second note, its release and three seconds of tail.
+  const uint64_t expected[]{0x47b732a85c9297c8ull, 0xc07dd3541dda1b5full};
+  for(int model = 0; model < 2; ++model)
+  {
+    CAPTURE(model);
+    auto p = defaultPatch(); p.model = Model(model); p.backgroundNoise = true;
+    Engine e{48000., p};
+    uint64_t hash = 1469598103934665603ull;
+    const auto mix = [&](const std::vector<double>& v) {
+      for(double x : v) hash = (hash ^ uint16_t(int(std::lround(x * 32768.)))) * 1099511628211ull;
+    };
+    send(e, {0x90, 60, 100}); mix(render(e, 24000, 48000));
+    send(e, {0x80, 60, 0});
+    for(int s = 0; s < 3; ++s) mix(render(e, 48000, 48000));
+    CHECK(hash == expected[model]);
+  }
+}
+TEST_CASE("SID Background noise is a chip setup change", "[emulation][sid][noise]")
+{
+  auto p = defaultPatch(); auto noisy = p; noisy.backgroundNoise = true;
+  CHECK(decodePatch(encodePatch(noisy)) == noisy);
+  // The switch rebuilds the chip's DAC tables, so the executor prepares a new chip.
+  CHECK_FALSE(sameSetup(p, noisy));
+}

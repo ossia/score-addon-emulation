@@ -17,7 +17,8 @@ enum Control : int
 {
   ChipModel = 0, ClockType = 1, VoiceMode = 2, FilterCurve = 3, Volume = 4,
   Cutoff = 5, Resonance = 6, FilterMode = 7, ChipVolume = 8, Voice3Off = 9,
-  CombinedStrength = 10, OscillatorBase = 11, ControlCount = 44
+  CombinedStrength = 10, OscillatorBase = 11, OscillatorEnd = 44,
+  BackgroundNoise = 44, ControlCount = 45
 };
 enum OscillatorField : int
 {
@@ -47,6 +48,9 @@ struct Patch
   int cutoff{1024}, resonance{}, filterMode{1}, chipVolume{15};
   bool voice3Off{};
   int combinedStrength{};
+  // libresidfp's analog hiss and the envelope DAC leakage that lets released
+  // oscillators bleed through: what the chip emulation does unless switched off.
+  bool backgroundNoise{};
   std::array<Oscillator, 3> oscillators{};
   bool operator==(const Patch&) const = default;
 };

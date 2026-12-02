@@ -113,7 +113,8 @@ public:
     auto* setup = b.start<score::GraphicsVBoxLayout>(tabs);
     setup->setBrush(skin.Background2.main);
     b.grid(b.section(setup, "Chip calibration & setup"), 4, {{ClockType, "Clock"},
-        {FilterCurve, "Filter calibration"}, {CombinedStrength, "Combined waves"}, {ChipVolume, "Chip volume"}});
+        {FilterCurve, "Filter calibration"}, {CombinedStrength, "Combined waves"}, {ChipVolume, "Chip volume"},
+        {BackgroundNoise, "Background noise"}});
     b.finalizeLayout(this); select(0); fitChildrenRect();
   }
 private:

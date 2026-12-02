@@ -38,6 +38,14 @@ Component::Component(ProcessModel& proc, const ::Execution::Context& ctx, QObjec
     in_exec([runtime, mode] { runtime->setAllocation(mode); });
   });
 
+  auto& drums = *static_cast<Process::ControlInlet*>(proc.inlets()[DrumChannels + 1]);
+  runtime->setDrumChannels(ossia::convert<int>(drums.value()));
+  connect(&drums, &Process::ControlInlet::valueChanged, this,
+      [this, runtime](const ossia::value& value) {
+    const int mode = ossia::convert<int>(value);
+    in_exec([runtime, mode] { runtime->setDrumChannels(mode); });
+  });
+
   connect(&proc, &ProcessModel::bankChanged, this, [this] {
     prepare(process().settings());
   });

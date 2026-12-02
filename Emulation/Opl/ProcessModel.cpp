@@ -123,6 +123,7 @@ void ProcessModel::loadPreset(const Process::Preset& preset)
   for(int c = 0; c < ControlCount; ++c) staged[c] = control(*this, c).value();
   // Older presets must restore native Poly, not inherit the current live mode.
   staged[VoiceAllocation] = 1;
+  staged[DrumChannels] = int(DrumChannelMode::Channel10);
   try
   {
     const auto data = readJson(controls.data);
@@ -176,6 +177,9 @@ void ProcessModel::loadPreset(const Process::Preset& preset)
     const auto number = [&](int c) { return ossia::convert<int>(staged[c]); };
     if(number(VoiceAllocation) < 0 || number(VoiceAllocation) > 2)
       throw std::runtime_error("Invalid OPL voice allocation mode.");
+    if(number(DrumChannels) < int(DrumChannelMode::Channel10)
+       || number(DrumChannels) > int(DrumChannelMode::EveryChannel))
+      throw std::runtime_error("Invalid OPL drum kit channel mode.");
     const Settings next{static_cast<Model>(number(ChipModel)), number(Chips), number(FourOps),
         bool(number(DeepVibrato)), bool(number(DeepTremolo)), bool(number(SoftPan))};
     if(const auto* error = settingsError(next)) throw std::runtime_error(error);

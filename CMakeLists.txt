@@ -108,6 +108,9 @@ if(EMULATION_BUILD_TESTS)
       if(family STREQUAL "Wavetable")
         target_sources(Emulation_WavetableDocumentTest PRIVATE Tests/WavetablePresetTest.cpp)
       endif()
+      if(family STREQUAL "Opl")
+        target_sources(Emulation_OplDocumentTest PRIVATE Tests/OplDrumKitTest.cpp)
+      endif()
       target_include_directories(Emulation_${family}DocumentTest PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}"
         "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")

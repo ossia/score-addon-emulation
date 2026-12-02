@@ -89,6 +89,18 @@ Process::ControlInlet* makeAllocationControl(QObject* parent)
        {QStringLiteral("MIDI channel"), 2}}, 1, QStringLiteral("Voice allocation"),
       Id<Process::Port>{VoiceAllocation + 1}, parent};
 }
+Process::ControlInlet* makeDrumChannelsControl(QObject* parent)
+{
+  auto* c = new Process::ComboBox{
+      {{QStringLiteral("Channel 10"), int(DrumChannelMode::Channel10)},
+       {QStringLiteral("Every channel"), int(DrumChannelMode::EveryChannel)}},
+      int(DrumChannelMode::Channel10), QStringLiteral("Drum kit channels"),
+      Id<Process::Port>{DrumChannels + 1}, parent};
+  c->setDescription(QStringLiteral(
+      "Channel 10 plays the drum kit on MIDI channel 10 only, as General MIDI does. "
+      "Every channel plays the selected drum kit on all sixteen MIDI channels."));
+  return c;
+}
 std::vector<Process::ControlInlet*> makeControls(QObject* parent)
 {
   std::vector<Process::ControlInlet*> v(ControlCount);
@@ -147,6 +159,7 @@ std::vector<Process::ControlInlet*> makeControls(QObject* parent)
   v[Volume] = makeVolumeControl(parent);
   v[InstrumentIndex] = makeInstrumentIndexControl(parent);
   v[VoiceAllocation] = makeAllocationControl(parent);
+  v[DrumChannels] = makeDrumChannelsControl(parent);
   return v;
 }
 }

@@ -92,6 +92,45 @@ void Node::select(Address address) noexcept
   m_engine->midi(msb);
   if(!address.percussion) m_engine->midi(lsb);
   m_engine->midi(program);
+  if(m_drumChannels == DrumChannelMode::EveryChannel) selectKitOnEveryChannel();
+}
+void Node::selectKitOnEveryChannel() noexcept
+{
+  // XG drum bank select: libADLMIDI turns any channel receiving MSB 127 (126
+  // for SFX kits) into a drum part, and its program then picks the kit.
+  const uint8_t kit = m_selected.percussion ? m_selected.lsb : 0;
+  for(uint8_t channel = 0; channel < 16; ++channel)
+  {
+    m_blockedPart[channel] = false;
+    const std::array<uint8_t, 3> msb{uint8_t(0xB0 | channel), 0, uint8_t(kit >= 128 ? 0x7e : 0x7f)};
+    const std::array<uint8_t, 2> program{uint8_t(0xC0 | channel), uint8_t(kit & 127)};
+    m_engine->midi(msb);
+    m_engine->midi(program);
+  }
+}
+void Node::setDrumChannels(int value) noexcept
+{
+  if(value != int(DrumChannelMode::Channel10) && value != int(DrumChannelMode::EveryChannel))
+  { report("Invalid drum kit channel mode."); return; }
+  const auto mode = static_cast<DrumChannelMode>(value);
+  if(mode == m_drumChannels) return;
+  m_drumChannels = mode;
+  if(!m_engine || !ready()) return;
+  if(mode == DrumChannelMode::Channel10)
+  {
+    // Back to the General MIDI power-on parts: melodic bank 0, program 0.
+    for(uint8_t channel = 0; channel < 16; ++channel)
+    {
+      if(channel == 9) continue;
+      const std::array<uint8_t, 3> msb{uint8_t(0xB0 | channel), 0, 0};
+      const std::array<uint8_t, 3> lsb{uint8_t(0xB0 | channel), 32, 0};
+      const std::array<uint8_t, 2> program{uint8_t(0xC0 | channel), 0};
+      m_engine->midi(msb);
+      m_engine->midi(lsb);
+      m_engine->midi(program);
+    }
+  }
+  select(m_selected);
 }
 void Node::edit(Address address, const ADL_Instrument& instrument) noexcept
 {
@@ -165,6 +204,7 @@ void Node::applyControl(int c, const ossia::value& value) noexcept
   switch(c)
   {
     case VoiceAllocation: setAllocation(v); return;
+    case DrumChannels: setDrumChannels(v); return;
     case ChipModel:
     {
       const auto model = v == 0 ? Model::Opl2 : Model::Opl3;

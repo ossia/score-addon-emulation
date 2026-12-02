@@ -23,7 +23,7 @@
 namespace
 {
 template <typename Model>
-void checkFolder(const QString& process, const char* uuid, int count)
+void checkFolder(const QString& process, const char* uuid, int count, bool everyPort = false)
 {
   const auto folder = Emulation::Test::presetFolder(process);
   score::test::run_in_app([&](const score::GUIApplicationContext& ctx) {
@@ -85,6 +85,14 @@ void checkFolder(const QString& process, const char* uuid, int count)
               CHECK(port->value() == stored);
           }
         }
+        // A port a preset leaves out keeps whatever the process had before.
+        if(everyPort)
+          for(auto* inlet : loaded->inlets())
+            if(qobject_cast<Process::ControlInlet*>(inlet))
+            {
+              CAPTURE(inlet->id().val());
+              CHECK(seen.contains(inlet->id().val()));
+            }
       }
 
       auto* restored = dynamic_cast<Model*>(score::test::add_process(*doc, QString::fromLatin1(uuid), {}));
@@ -99,7 +107,7 @@ void checkFolder(const QString& process, const char* uuid, int count)
 }
 
 TEST_CASE("Opale library presets load on their ports", "[emulation][opl][preset][library]")
-{ checkFolder<Emulation::Opl::ProcessModel>(QStringLiteral("Opale"), "2fe73b91-4100-4cbb-b8d8-10e82c9f317a", 22); }
+{ checkFolder<Emulation::Opl::ProcessModel>(QStringLiteral("Opale"), "2fe73b91-4100-4cbb-b8d8-10e82c9f317a", 27, true); }
 TEST_CASE("AYstral library presets load on their ports", "[emulation][psg][preset][library]")
 { checkFolder<Emulation::Psg::ProcessModel>(QStringLiteral("AYstral"), "5aabbeda-10c7-40ca-985a-90d7863df990", 14); }
 TEST_CASE("SIDérant library presets load on their ports", "[emulation][sid][preset][library]")

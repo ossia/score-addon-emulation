@@ -27,6 +27,7 @@ public:
   void depths(bool vibrato, bool tremolo) noexcept;
   void setVolume(double) noexcept;
   void setAllocation(int) noexcept;
+  void setDrumChannels(int) noexcept;
 
   bool ready() const noexcept { return m_ready.load(std::memory_order_acquire); }
   const char* error() const noexcept { return m_error.load(std::memory_order_acquire); }
@@ -47,6 +48,7 @@ private:
   void applyControl(int, const ossia::value&) noexcept;
   void applyMidi(const libremidi::ump&, bool paused) noexcept;
   void shortMidi(std::span<const uint8_t>, bool paused) noexcept;
+  void selectKitOnEveryChannel() noexcept;
   void requestConfiguration() noexcept;
   void configure(Settings) noexcept;
   void silence() noexcept;
@@ -59,6 +61,7 @@ private:
   ADL_Instrument m_instrument{};
   double m_volume{1.};
   Allocation m_allocation;
+  DrumChannelMode m_drumChannels{DrumChannelMode::Channel10};
   std::array<bool, 16> m_blockedPart{};
   std::array<Event, 8192> m_events{};
   std::array<uint8_t, 65536> m_sysex{};

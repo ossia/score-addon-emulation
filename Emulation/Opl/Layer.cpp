@@ -109,6 +109,7 @@ public:
     programCell->setRect({0., 0., 250., 12. + m_programs->boundingRect().height()});
     b.control(header, Volume, "Volume");
     b.control(header, VoiceAllocation, "Voice allocation");
+    b.control(header, DrumChannels, "Drum kit channels");
     auto* instrument = static_cast<Process::ControlInlet*>(model.inlets()[InstrumentIndex + 1]);
     if(auto* factory = b.portFactory.get(instrument->concreteKey()))
       if(auto* port = factory->makePortItem(*instrument, m_ctx, programCell, this))

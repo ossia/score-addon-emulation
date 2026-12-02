@@ -17,8 +17,11 @@ enum Control : int
   NoteOffset2 = 18, VelocityOffset = 19, Detune = 20, DelayOn = 21,
   DelayOff = 22, RhythmMode = 23, Blank = 24, OperatorBase = 25,
   InstrumentControlEnd = 73, Volume = 73, InstrumentIndex = 74,
-  VoiceAllocation = 75, ControlCount = 76
+  VoiceAllocation = 75, DrumChannels = 76, ControlCount = 77
 };
+// A drum kit preset must play from a MIDI clip's default channel 1, not only
+// from the General MIDI drum channel 10.
+enum class DrumChannelMode : int { Channel10 = 0, EveryChannel = 1 };
 enum OperatorField : int
 {
   Multiplier = 0, Level = 1, Attack = 2, Decay = 3, Sustain = 4, Release = 5,
@@ -52,5 +55,6 @@ void setInstrumentControl(ADL_Instrument&, int control, int value) noexcept;
 Process::ControlInlet* makeVolumeControl(QObject* parent);
 Process::ControlInlet* makeInstrumentIndexControl(QObject* parent);
 Process::ControlInlet* makeAllocationControl(QObject* parent);
+Process::ControlInlet* makeDrumChannelsControl(QObject* parent);
 std::vector<Process::ControlInlet*> makeControls(QObject* parent);
 }

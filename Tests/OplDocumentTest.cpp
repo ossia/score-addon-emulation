@@ -265,12 +265,13 @@ TEST_CASE("OPL legacy documents migrate volume and instrument selection without 
     control(model, operatorControl(1, Level)).setValue(29);
     control(model, Volume).setValue(.25f);
     const auto expected = encodeBank(*model.bank());
-    for(int schema : {1, 2, 3})
+    for(int schema : {1, 2, 3, 4})
     {
       CAPTURE(schema);
       auto json = toValue(score::marshall<JSONObject>(*base));
       json["Schema"].SetInt(schema);
       json["Inlets"].PopBack();
+      if(schema <= 3) json["Inlets"].PopBack();
       if(schema <= 2) json["Inlets"].PopBack();
       if(schema == 1) json["Inlets"].PopBack();
       JSONObject::Deserializer reader{json};
@@ -278,6 +279,7 @@ TEST_CASE("OPL legacy documents migrate volume and instrument selection without 
       CHECK(ossia::convert<float>(control(restored, Volume).value()) == (schema == 1 ? 1.f : .25f));
       CHECK(ossia::convert<int>(control(restored, InstrumentIndex).value()) == 6);
       CHECK(ossia::convert<int>(control(restored, VoiceAllocation).value()) == 1);
+      CHECK(ossia::convert<int>(control(restored, DrumChannels).value()) == 0);
       CHECK(encodeBank(*restored.bank()) == expected);
       control(restored, Volume).setValue(.3f);
       control(restored, InstrumentIndex).setValue(2);
@@ -293,6 +295,7 @@ TEST_CASE("OPL legacy documents migrate volume and instrument selection without 
           << QByteArray{reinterpret_cast<const char*>(expected.data()), qsizetype(expected.size())};
       auto legacyPorts = model.inlets();
       legacyPorts.pop_back();
+      if(schema <= 3) legacyPorts.pop_back();
       if(schema <= 2) legacyPorts.pop_back();
       if(schema == 1) legacyPorts.pop_back();
       readPorts(writer, legacyPorts, model.outlets());
@@ -302,6 +305,7 @@ TEST_CASE("OPL legacy documents migrate volume and instrument selection without 
       CHECK(ossia::convert<float>(control(binaryRestored, Volume).value()) == (schema == 1 ? 1.f : .25f));
       CHECK(ossia::convert<int>(control(binaryRestored, InstrumentIndex).value()) == 6);
       CHECK(ossia::convert<int>(control(binaryRestored, VoiceAllocation).value()) == 1);
+      CHECK(ossia::convert<int>(control(binaryRestored, DrumChannels).value()) == 0);
       CHECK(encodeBank(*binaryRestored.bank()) == expected);
     }
   });

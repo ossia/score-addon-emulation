@@ -2,12 +2,14 @@
 #pragma once
 #include <array>
 #include <cstdint>
-#include <limits>
 #include <span>
 
 namespace Emulation::Opl
 {
 // Musical selection only: libADLMIDI still owns every chip, operator and voice.
+// A note-off ends its key whatever note-ons preceded it: a key struck again from
+// half-way sends a second note-on and one note-off, and a busy port may drop a
+// note-off. Neither may leave the key owing a release.
 enum class AllocationMode : int { Mono = 0, Poly = 1, MidiChannel = 2 };
 class Allocation
 {
@@ -20,8 +22,6 @@ public:
     m_mode = mode;
   }
 
-  // Retire eligibility, never outstanding note-off debt. A replacement engine
-  // must not let a delayed release from its predecessor kill a new retrigger.
   template <typename Send>
   void stop(Send&& send) noexcept
   {
@@ -48,10 +48,8 @@ public:
     const int key = bytes[1], value = bytes[2];
     if(kind == 0x90 && value)
     {
-      auto& note = m_notes[channel * 128 + key];
-      if(note.debt == std::numeric_limits<uint64_t>::max()) return;
-      ++note.debt;
       if(!accepted) return;
+      auto& note = m_notes[channel * 128 + key];
       note.held = true;
       note.eligible = true;
       note.velocity = value;
@@ -65,7 +63,7 @@ public:
     if(kind == 0x80 || kind == 0x90)
     {
       auto& note = m_notes[channel * 128 + key];
-      if(!note.debt || --note.debt) return;
+      if(!note.held) return;
       note.held = false;
       if(!m_sustain[channel] && !note.latched) note.eligible = false;
       reconcile(send, channel, key);
@@ -131,7 +129,7 @@ public:
 private:
   struct Note
   {
-    uint64_t debt{}, order{};
+    uint64_t order{};
     uint8_t velocity{};
     bool held{}, eligible{}, latched{}, sounding{};
   };

@@ -267,10 +267,12 @@ TEST_CASE("APU offered hardware domains reject invalid values without altering a
     control(p,Clock).setValue(1);CHECK(p.stateData()==saved);
     const auto asset=p.dmc();CHECK_FALSE(p.importDmcBytes({}));CHECK(p.dmc()==asset);
     CHECK_FALSE(p.importDmcBytes(QByteArray(16385,'x')));CHECK(p.dmc()==asset);
-    for(int failure=0;failure<5;++failure) {
+    for(int failure=0;failure<6;++failure) {
       auto object=QJsonDocument::fromJson(saved).object();
       switch(failure){case 0:object["Model"]=99;break;case 1:object["Wave"]=QJsonArray{0,1};break;
-        case 2:object["DmcData"]=QStringLiteral("!");break;case 3:object["NesRoles"]=QJsonArray{};break;case 4:object["Clock"]=1;break;}
+        case 2:object["DmcData"]=QStringLiteral("!");break;case 3:object["NesRoles"]=QJsonArray{};break;case 4:object["Clock"]=1;break;
+        case 5:{auto roles=object["GbRoles"].toArray();auto role=roles[1].toObject();role.remove(QStringLiteral("Layer"));
+          roles[1]=role;object["GbRoles"]=roles;break;}}
       auto preset=p.savePreset();preset.data=QJsonDocument{object}.toJson(QJsonDocument::Compact);p.loadPreset(preset);
       CHECK(p.stateData()==saved);CHECK_FALSE(p.error().isEmpty());
     }

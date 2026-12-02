@@ -2,6 +2,7 @@
 #include <Emulation/Opl/Allocation.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+#include "KeyboardSmash.hpp"
 
 #include <algorithm>
 #include <array>
@@ -600,7 +601,7 @@ TEST_CASE("OPL musical allocation preserves native channel and velocity on fallb
       {0x81, 64, 0}, {0x91, 60, 42}});
 }
 
-TEST_CASE("OPL retriggers retain FIFO releases across allocation changes and channel stops",
+TEST_CASE("OPL retriggers end with one release across allocation changes and channel stops",
           "[emulation][opl][allocation]")
 {
   for(auto mode : {AllocationMode::Mono, AllocationMode::Poly, AllocationMode::MidiChannel})
@@ -613,9 +614,10 @@ TEST_CASE("OPL retriggers retain FIFO releases across allocation changes and cha
         {0x93, 60, 20}, {0x83, 60, 0}, {0x93, 60, 90}});
     p.events.clear();
     p.send({0x83, 60, 0});
-    CHECK(p.events.empty());
-    p.send({0x93, 60, 0});
     CHECK(p.events == std::vector<std::vector<uint8_t>>{{0x83, 60, 0}});
+    p.events.clear();
+    p.send({0x93, 60, 0});
+    CHECK(p.events.empty());
     for(int stop : {0, 120, 123, 124})
     {
       CAPTURE(stop);
@@ -629,9 +631,10 @@ TEST_CASE("OPL retriggers retain FIFO releases across allocation changes and cha
       p.send({0x93, 60, 100});
       p.events.clear();
       p.send({0x83, 60, 0});
-      CHECK(p.events.empty());
-      p.send({0x83, 60, 0});
       CHECK(p.events == std::vector<std::vector<uint8_t>>{{0x83, 60, 0}});
+      p.events.clear();
+      p.send({0x83, 60, 0});
+      CHECK(p.events.empty());
     }
   }
 }
@@ -665,14 +668,14 @@ TEST_CASE("OPL pedals and controllers are channel scoped without latching displa
   CHECK(p.events == std::vector<std::vector<uint8_t>>{{0xb2, 121, 0}, {0x82, 62, 0}});
 }
 
-TEST_CASE("OPL engine replacement retires notes but consumes predecessor releases",
+TEST_CASE("OPL engine replacement retires notes and leaves no release owed",
           "[emulation][opl][allocation]")
 {
   AllocationProbe p;
   p.send({0x90, 60, 80});
   p.allocation.stop(p.sink());
   p.allocation.resetPedals();
-  // Note-offs received during preparation must also be consumed.
+  // A note-off received during preparation is harmless.
   p.send({0x80, 60, 0});
   p.send({0x90, 60, 90});
   p.events.clear();
@@ -683,9 +686,10 @@ TEST_CASE("OPL engine replacement retires notes but consumes predecessor release
   p.send({0x90, 60, 90});
   p.events.clear();
   p.send({0x80, 60, 0});
-  CHECK(p.events.empty());
-  p.send({0x80, 60, 0});
   CHECK(p.events == std::vector<std::vector<uint8_t>>{{0x80, 60, 0}});
+  p.events.clear();
+  p.send({0x80, 60, 0});
+  CHECK(p.events.empty());
 }
 
 TEST_CASE("OPL allocation renders through the native dynamic pool without ROMs",
@@ -708,7 +712,7 @@ TEST_CASE("OPL allocation renders through the native dynamic pool without ROMs",
   }
 }
 
-TEST_CASE("OPL all-notes-off honors its channel pedal and preserves release debt",
+TEST_CASE("OPL all-notes-off honors its channel pedal and leaves no release owed",
           "[emulation][opl][allocation]")
 {
   AllocationProbe p;
@@ -724,12 +728,13 @@ TEST_CASE("OPL all-notes-off honors its channel pedal and preserves release debt
   p.send({0x91, 60, 100});
   p.events.clear();
   p.send({0x81, 60, 0});
-  CHECK(p.events.empty());
-  p.send({0x81, 60, 0});
   CHECK(p.events == std::vector<std::vector<uint8_t>>{{0x81, 60, 0}});
+  p.events.clear();
+  p.send({0x81, 60, 0});
+  CHECK(p.events.empty());
 }
 
-TEST_CASE("OPL system reset retires fallback ownership and pedals without forgetting old releases",
+TEST_CASE("OPL system reset retires fallback ownership and pedals",
           "[emulation][opl][allocation]")
 {
   for(auto mode : {AllocationMode::Mono, AllocationMode::Poly, AllocationMode::MidiChannel})
@@ -751,9 +756,10 @@ TEST_CASE("OPL system reset retires fallback ownership and pedals without forget
     p.send({0x90, 60, 110});
     p.events.clear();
     p.send({0x80, 60, 0});
-    CHECK(p.events.empty());
-    p.send({0x80, 60, 0});
     CHECK(p.events == std::vector<std::vector<uint8_t>>{{0x80, 60, 0}});
+    p.events.clear();
+    p.send({0x80, 60, 0});
+    CHECK(p.events.empty());
     p.events.clear();
     p.send({0x80, 64, 0});
     CHECK(p.events.empty());
@@ -835,5 +841,47 @@ TEST_CASE("OPL engine validation accepts exactly the chip counts a process can c
     CAPTURE(chips);
     settings.chips = chips;
     CHECK(settingsError(settings) != nullptr);
+  }
+}
+
+TEST_CASE("OPL note-off ends its key whatever note-ons preceded it", "[emulation][opl][allocation]")
+{
+  for(auto mode : {AllocationMode::Mono, AllocationMode::Poly, AllocationMode::MidiChannel})
+  {
+    CAPTURE(int(mode));
+    AllocationProbe p;
+    p.mode(mode);
+    // A key struck again from half-way sends a second note-on and one note-off.
+    p.send({0x90, 49, 100}); p.send({0x90, 49, 90}); p.events.clear();
+    p.send({0x80, 49, 0});
+    CHECK(p.events == std::vector<std::vector<uint8_t>>{{0x80, 49, 0}});
+    p.events.clear();
+    p.send({0x90, 49, 100}); p.send({0x80, 49, 0});
+    CHECK(p.events == std::vector<std::vector<uint8_t>>{{0x90, 49, 100}, {0x80, 49, 0}});
+  }
+}
+
+TEST_CASE("OPL keys release normally after a keyboard smash", "[emulation][opl][allocation]")
+{
+  for(auto mode : {AllocationMode::Mono, AllocationMode::Poly, AllocationMode::MidiChannel})
+  {
+    CAPTURE(int(mode));
+    AllocationProbe p;
+    p.mode(mode);
+    Emulation::Test::keyboardSmash(7, 3000, 0,
+        [&](const auto& m) { p.allocation.midi(m, p.sink()); }, [](std::size_t) { });
+    // A key whose note-off was lost sounds until it is played again.
+    for(int n = 21; n <= 108; ++n) { p.send({0x90, uint8_t(n), 100}); p.send({0x80, uint8_t(n), 0}); }
+    std::array<bool, 128> sounding{};
+    for(const auto& e : p.events)
+      if((e[0] & 0xe0) == 0x80) sounding[e[1]] = (e[0] & 0xf0) == 0x90 && e[2];
+    CHECK(std::none_of(sounding.begin(), sounding.end(), [](bool b) { return b; }));
+    for(int n = 21; n <= 108; ++n)
+    {
+      CAPTURE(n);
+      p.events.clear();
+      p.send({0x90, uint8_t(n), 100}); p.send({0x80, uint8_t(n), 0});
+      CHECK(p.events == std::vector<std::vector<uint8_t>>{{0x90, uint8_t(n), 100}, {0x80, uint8_t(n), 0}});
+    }
   }
 }

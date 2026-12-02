@@ -64,7 +64,7 @@ TEST_CASE("Polyphonic factory wavetable pitch does not depend on occupied voices
     auto* document = score::test::new_document(ctx); REQUIRE(document);
     auto* base = score::test::add_process(*document, QStringLiteral("989bc228-c2e7-40a8-a56e-4700b946d864"), {}); REQUIRE(base);
     auto& model = static_cast<ProcessModel&>(*base);
-    for(const char* name : {"SCC Plus Oboe thirds", "SCC Octave staircase"})
+    for(const char* name : {"SCC Plus Glass fold", "SCC Hollow pipe"})
     {
       CAPTURE(name);
       auto preset = Emulation::Test::loadPreset(ctx.interfaces<Process::ProcessFactoryList>(), folder, QString::fromLatin1(name)); REQUIRE(preset);

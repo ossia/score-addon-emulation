@@ -633,7 +633,6 @@ TEST_CASE("APU timestamped sound and routing automation retain correct held-note
       };
       const int role=gameBoy(model)?3:4;node.controls[Sound]->data.write_value(role,0);
       node.midi->data.messages.push_back(libremidi::from_midi1::note_on(0,60,127));
-      auto stale=libremidi::from_midi1::note_off(0,60,0);stale.timestamp=state.bufferSize/2;node.midi->data.messages.push_back(stale);
       run();CHECK(engine->settings().sound==SoundRole(role));CHECK(engine->activeVoices()==1);
       node.midi->data.messages.push_back(libremidi::from_midi1::note_off(0,60,0));run();CHECK(engine->activeVoices()==0);
       node.controls[Routing]->data.write_value(int(RoutingMode::NativeMidi),0);

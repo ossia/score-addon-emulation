@@ -49,7 +49,7 @@ void updateControlMetadata(Process::ControlInlet& inlet,Model model,int c) {
       if(!gameBoy(model))choices.emplace_back("DMC",4);
       combo->setAlternatives(std::move(choices));
     }
-    inlet.setDescription(QStringLiteral("Mono sound on MIDI channel 1; remembered separately for NES and Game Boy. Editing tabs never select the played sound. Voice allocation changes and Mono sound changes stop voices and discard fallback notes, retaining MIDI channel controllers and outstanding note-off lifetimes; play again to restart. Sound does not affect MIDI channel or Layer allocation."));
+    inlet.setDescription(QStringLiteral("Mono sound on MIDI channel 1; remembered separately for NES and Game Boy. Editing tabs never select the played sound. Voice allocation changes and Mono sound changes stop voices and discard fallback notes, retaining MIDI channel controllers; play again to restart. Sound does not affect MIDI channel or Layer allocation."));
   }
   if(c>=LayerBase&&c<LayerEnd) {
     const int role=c-LayerBase;

@@ -27,6 +27,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <random>
 namespace
 {
 using namespace Emulation::Wurli;
@@ -311,7 +312,7 @@ TEST_CASE("Wurlitzer authored edits and preset recall cannot clear preparation o
   });
 }
 
-TEST_CASE("Wurlitzer allocation automation stops old voices at its sample and retains FIFO ownership", "[emulation][wurli][execution][allocation]")
+TEST_CASE("Wurlitzer allocation automation stops old voices at its sample and leaves no Note Off owed", "[emulation][wurli][execution][allocation]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx); REQUIRE(doc);
@@ -347,11 +348,11 @@ TEST_CASE("Wurlitzer allocation automation stops old voices at its sample and re
     node.midi->data.messages.clear();
     auto off = libremidi::from_midi1::note_off(0, 60, 0); off.timestamp = 0;
     node.midi->data.messages.push_back(off);
-    run(); CHECK(retained->heldVoices() == 1); // Consumes pre-change debt only.
+    run(); CHECK(retained->heldVoices() == 1); // 67 still sounds.
     node.midi->data.messages.clear();
     auto otherOff = libremidi::from_midi1::note_off(1, 67, 0); otherOff.timestamp = 0;
     node.midi->data.messages.push_back(otherOff);
-    run(); CHECK(retained->heldVoices() == 1); // Falls back to the new 60.
+    run(); CHECK(retained->heldVoices() == 0); // 60 is released: no fallback.
     node.midi->data.messages.clear(); node.midi->data.messages.push_back(off);
     run(); CHECK(retained->heldVoices() == 0);
   });
@@ -391,5 +392,82 @@ TEST_CASE("Wurlitzer A4 and its neighbours stop after release through a new proc
       CHECK(20. * std::log10(last + 1e-30) < -120.);
       CHECK(node.error() == nullptr);
     }
+  });
+}
+TEST_CASE("Wurlitzer keys release normally after a keyboard smash through the node", "[emulation][wurli][execution][release]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx); REQUIRE(doc);
+    auto& plugin = doc->context().plugin<Execution::DocumentPlugin>();
+    plugin.reload(true, score::test::base_interval(*doc)); drain(plugin);
+    auto& state = *plugin.context().execState;
+    const auto hostBuffer = state.bufferSize;
+    // MIDI 1 UMP releases with either Note Off form; in MIDI 2 a Note On of
+    // velocity 0 is a note, so that stream releases with Note Off only.
+    for(bool midi2 : {false, true}) for(int frames : {64, 256, 1024}) {
+      CAPTURE(midi2, frames);
+      state.bufferSize = frames;
+      Executor::Node node{state};
+      auto engine = std::make_shared<Engine>(state.sampleRate); auto retained = engine;
+      node.install(engine); REQUIRE(node.ready());
+      const auto token = tokenFor(state, frames);
+      const auto on = [&](uint8_t n, uint8_t v) {
+        return midi2 ? libremidi::from_midi1::note_on(0, n, v) : libremidi::ump{uint32_t(cmidi2_ump_midi1_note_on(0, 0, n, v))};
+      };
+      const auto off = [&](uint8_t n, bool zero) {
+        return midi2 || !zero ? (midi2 ? libremidi::from_midi1::note_off(0, n, 64) : libremidi::ump{uint32_t(cmidi2_ump_midi1_note_off(0, 0, n, 64))})
+            : libremidi::ump{uint32_t(cmidi2_ump_midi1_note_on(0, 0, n, 0))};
+      };
+      const auto run = [&] {
+        state.samples_since_start += frames;
+        ossia::set_thread_pinned(ossia::thread_type::Audio, 0);
+        node.run(token, ossia::exec_state_facade{&state});
+        ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+        node.midi->data.messages.clear();
+        CHECK_FALSE(node.error());
+      };
+      std::mt19937 rng{unsigned(frames) + midi2};
+      std::array<bool, 128> down{};
+      std::size_t mostHeld{};
+      for(int block = 0; block < 4000 / frames + 24; ++block) {
+        const bool smash = block % 4 < 2;
+        int64_t time = 0;
+        for(int i = 0; i < 48; ++i) {
+          // Several messages share a timestamp, as a USB packet delivers them.
+          if(rng() % 3 == 0) time = std::min<int64_t>(frames - 1, time + rng() % (frames / 8 + 1));
+          const auto note = uint8_t(21 + rng() % 88);
+          const auto r = rng() % 100;
+          libremidi::ump message;
+          if(!down[note]) {
+            if(!(smash || r < 30)) continue;
+            message = on(note, uint8_t(1 + rng() % 127)); down[note] = true;
+          }
+          else if(r < 12) message = on(note, uint8_t(1 + rng() % 127));
+          else if(!smash || r < 25) {
+            down[note] = false;
+            if(r < 15) continue; // Lost on the way.
+            message = off(note, r & 1);
+          }
+          else continue;
+          message.timestamp = time;
+          node.midi->data.messages.push_back(message);
+        }
+        run();
+        mostHeld = std::max(mostHeld, retained->heldVoices());
+      }
+      CHECK(mostHeld == 64);
+      for(int n = 0; n < 128; ++n) if(down[n]) node.midi->data.messages.push_back(off(uint8_t(n), false));
+      run();
+      // A key whose Note Off was lost sounds until it is played again.
+      for(int pass = 0; pass < 2; ++pass) for(int n = 21; n <= 108; ++n) {
+        CAPTURE(pass, n);
+        auto strike = on(uint8_t(n), 100); strike.timestamp = frames / 2;
+        auto release = off(uint8_t(n), false); release.timestamp = frames / 2;
+        node.midi->data.messages.push_back(strike); node.midi->data.messages.push_back(release);
+        run();
+        if(pass) CHECK(retained->heldVoices() == 0);
+      }
+    }
+    state.bufferSize = hostBuffer;
   });
 }

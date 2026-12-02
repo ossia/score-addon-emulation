@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <limits>
 #include <stdexcept>
 #include <owVoice.h>
 #include <owDkPreamp.h>
@@ -42,14 +41,16 @@ struct Slot {
   openWurli::Voice voice, stolen;
   State state{State::Free};
   uint8_t note{}, channel{}, stolenChannel{};
-  uint64_t age{}, noteId{};
+  uint64_t age{};
   unsigned fade{};
 };
 struct Channel { bool sustain{}; double volume{1.}, expression{1.}; };
-// Per-key monotonically numbered lifetimes include stolen or naturally silent
-// held notes. A Note Off consumes one lifetime, even when its voice no longer exists.
-struct KeyLifetimes {
-  uint64_t issued{}, released{}, order{};
+// MIDI 1 has no note identity, and a keyboard does not pair its messages: a key
+// struck again from half-way sends a second Note On and one Note Off, and a busy
+// port may drop a Note Off. The Note Off therefore ends the key, whatever number of
+// Note Ons preceded it, so that no lost or extra message outlives the next release.
+struct Key {
+  uint64_t order{};
   uint8_t velocity{};
   bool held{}, sustained{};
 };
@@ -73,7 +74,7 @@ struct Engine::Impl
   const char* renderError{};
   std::array<Slot, 64> voices{};
   std::array<Channel, 16> channels{};
-  std::array<std::array<KeyLifetimes, 128>, 16> keys{};
+  std::array<std::array<Key, 128>, 16> keys{};
   Chain chain, warm;
   Smoother amplifier, tremolo, speaker;
   std::array<double, Quantum> voice{}, sum{}, out{};
@@ -151,7 +152,7 @@ struct Engine::Impl
     // The physical keyboard is A1..C7; the source clamps pitches, not MIDI identity.
     slot.voice.noteOn(note, vel, rate, uint32_t(note) * 2654435761u + uint32_t(++age), settings.correction);
     slot.state = key.held ? State::Held : State::Sustained;
-    slot.note = note; slot.channel = ch; slot.age = age; slot.noteId = key.issued;
+    slot.note = note; slot.channel = ch; slot.age = age;
     audible = true;
   }
   bool fallback(uint8_t ch, Slot* slot = nullptr) noexcept {
@@ -169,23 +170,16 @@ struct Engine::Impl
   }
   void noteOff(uint8_t ch, uint8_t note) noexcept {
     auto& key = keys[ch][note];
-    if(key.issued == key.released) return;
-    const auto id = ++key.released;
-    if(id != key.issued || !key.held) return;
+    if(!key.held) return;
     const auto previous = latestOrder(ch);
     key.held = false; key.sustained = channels[ch].sustain;
     reconcile(ch, previous);
   }
   void noteOn(uint8_t ch, uint8_t note, uint8_t velocity) noexcept {
     auto& key = keys[ch][note];
-    if(key.issued == key.released) key = {};
-    if(key.issued == std::numeric_limits<uint64_t>::max()) {
-      midiError = "Wurlitzer pending note lifetime counter exhausted; voices reset.";
-      stop(); return;
-    }
-    ++key.issued; key.held = true; key.sustained = false;
+    key.held = true; key.sustained = false;
     key.velocity = velocity; key.order = ++age;
-    // Repeated keys retrigger one reed while older Note Offs retain FIFO debt.
+    // A repeated key retriggers its own reed rather than stacking a second one.
     // Monophonic modes replace the current line even when its pedal is held.
     for(auto& v : voices) {
       if(v.state != State::Held && v.state != State::Sustained) continue;
@@ -277,7 +271,7 @@ bool Engine::configure(Settings s) noexcept {
   if(s.correction != m->nativeSettings.correction) m->settings.correction = s.correction;
   if(s.velocityCurve != m->nativeSettings.velocityCurve) m->settings.velocityCurve = s.velocityCurve;
   if(s.voiceAllocation != m->nativeSettings.voiceAllocation) {
-    m->stopVoices(); // Preserve channel controllers and pending FIFO Note Off debt.
+    m->stopVoices(); // Preserve channel controllers.
     m->settings.voiceAllocation = s.voiceAllocation;
   }
   m->nativeSettings = s; m->settingsError = nullptr;

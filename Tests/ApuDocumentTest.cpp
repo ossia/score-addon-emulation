@@ -39,6 +39,7 @@
 #include <score_test/Mouse.hpp>
 #include <score_test/Project.hpp>
 #include "PresetLibrary.hpp"
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QDir>
 #include <QFile>
@@ -759,6 +760,14 @@ TEST_CASE("APU live native preset cycling preserves sample bindings during MIDI"
     REQUIRE(tabs);tabs->setCurrentIndex(2);
     QGraphicsView view{&scene};view.resize(900,650);view.setSceneRect(scene.itemsBoundingRect().adjusted(-20.,-20.,20.,20.));
     REQUIRE(score::test::showAndActivate(view));
+    const auto presetButtonUnderCursor=[&] {
+      view.ensureVisible(button,20,20);
+      return view.itemAt(view.mapFromScene(button->mapToScene(button->boundingRect().center())))==button;
+    };
+    QElapsedTimer laidOut;laidOut.start();
+    while(!presetButtonUnderCursor()&&laidOut.elapsed()<5000)
+      QCoreApplication::processEvents(QEventLoop::AllEvents,10);
+    REQUIRE(presetButtonUnderCursor());
     const auto clickPreset=[&](Qt::MouseButton mouseButton) {
       view.ensureVisible(button,20,20);
       const auto position=view.mapFromScene(button->mapToScene(button->boundingRect().center()));

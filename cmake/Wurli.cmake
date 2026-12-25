@@ -15,7 +15,7 @@ target_include_directories(score_emulation_wurli PUBLIC "${EMULATION_WURLI_ROOT}
 set_target_properties(score_emulation_wurli PROPERTIES
   POSITION_INDEPENDENT_CODE ON UNITY_BUILD OFF DISABLE_PRECOMPILE_HEADERS ON)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-  target_compile_options(score_emulation_wurli PRIVATE -fno-fast-math)
+  target_compile_options(score_emulation_wurli PRIVATE -fno-fast-math $<$<CONFIG:Debug>:-O2>)
 endif()
 if(UNIX)
   target_link_libraries(score_emulation_wurli PRIVATE m)

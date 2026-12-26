@@ -229,7 +229,7 @@ TEST_CASE("APU architecture banks preserve distinct hardware edits through switc
     control(p,roleControl(0,Length)).setValue(50);
     control(p,ChipModel).setValue(0);control(p,roleControl(0,EnvelopePeriod)).setValue(1);
     const auto edited=p.settings();
-    dispatcher.submit<Scenario::Command::LoadPreset>(p,saved);
+    dispatcher.submit<Scenario::Command::LoadPreset>(p,saved, doc->context());
     CHECK(p.settings().roles==gb);CHECK(p.settings().inactiveRoles==nes);
     doc->commandStack().undo();CHECK(p.settings()==edited);
     doc->commandStack().redo();CHECK(p.settings().roles==gb);CHECK(p.settings().inactiveRoles==nes);
@@ -293,7 +293,7 @@ TEST_CASE("APU raw DMC import is bounded asynchronous embedded and native preset
     p.importDmc(sourcePath);timeout.start(5000);loop.exec();REQUIRE(loaded);REQUIRE(p.error().isEmpty());
     REQUIRE(file.remove());CHECK(p.dmc().size==bytes.size());
     const auto imported=p.savePreset();const auto asset=p.dmc();p.loadPreset(original);
-    CommandDispatcher<> dispatcher{doc->context().commandStack};dispatcher.submit<Scenario::Command::LoadPreset>(p,imported);
+    CommandDispatcher<> dispatcher{doc->context().commandStack};dispatcher.submit<Scenario::Command::LoadPreset>(p,imported, doc->context());
     CHECK(p.dmc()==asset);doc->commandStack().undo();CHECK(p.savePreset().data==original.data);
     doc->commandStack().redo();CHECK(p.dmc()==asset);CHECK(p.error().isEmpty());
     QEventLoop failureLoop;QTimer failureTimeout;failureTimeout.setSingleShot(true);bool failed{};
@@ -354,7 +354,7 @@ TEST_CASE("APU sample edits preserve native undo presets and endpoint identity",
     }
     control(p,Volume).setValue(.375f);control(p,Clock).setValue(2000000);
     const auto edited=p.savePreset();
-    dispatcher.submit<Scenario::Command::LoadPreset>(p,original);
+    dispatcher.submit<Scenario::Command::LoadPreset>(p,original, doc->context());
     CHECK(p.stateData()==original.data);checkAuthoredWave(p,originalValue);
     doc->commandStack().undo();CHECK(p.stateData()==edited.data);checkAuthoredWave(p,samples);
     doc->commandStack().redo();CHECK(p.stateData()==original.data);checkAuthoredWave(p,originalValue);
@@ -561,7 +561,7 @@ TEST_CASE("APU sound choice remembers both architectures and native undo restore
     const auto remembered=p.savePreset();
     control(p,ChipModel).setValue(2);control(p,Sound).setValue(3);control(p,Routing).setValue(1);
     const auto edited=p.savePreset();
-    dispatcher.submit<Scenario::Command::LoadPreset>(p,remembered);CHECK(p.stateData()==remembered.data);
+    dispatcher.submit<Scenario::Command::LoadPreset>(p,remembered, doc->context());CHECK(p.stateData()==remembered.data);
     doc->commandStack().undo();CHECK(p.stateData()==edited.data);
     doc->commandStack().redo();CHECK(p.stateData()==remembered.data);
     auto invalid=QJsonDocument::fromJson(remembered.data).object();invalid["GbSound"]=4;
@@ -596,7 +596,7 @@ TEST_CASE("APU native factory presets select their named sound on MIDI channel o
       CAPTURE(name);
       auto preset=Emulation::Test::loadPreset(ctx.interfaces<Process::ProcessFactoryList>(),folder,QString::fromLatin1(name));REQUIRE(preset);
       const auto before=p.savePreset();
-      dispatcher.submit<Scenario::Command::LoadPreset>(p,*preset);REQUIRE(p.error().isEmpty());
+      dispatcher.submit<Scenario::Command::LoadPreset>(p,*preset, doc->context());REQUIRE(p.error().isEmpty());
       const auto s=p.settings();CHECK(s.routing==RoutingMode::Instrument);
       CHECK(s.model==model);CHECK(s.sound==sound);
       CHECK(s.wave==(triangle?Settings{}.wave:reed));
@@ -737,7 +737,7 @@ TEST_CASE("APU live native preset cycling preserves sample bindings during MIDI"
     } restore{registry,std::move(registry)};
     registry.assign(presets.begin(),presets.end());
     CommandDispatcher<> dispatcher{doc->context().commandStack};
-    dispatcher.submit<Scenario::Command::LoadPreset>(p,presets[0]);
+    dispatcher.submit<Scenario::Command::LoadPreset>(p,presets[0], doc->context());
     REQUIRE(p.error().isEmpty());REQUIRE(p.settings().sound==SoundRole::TriangleWave);
     auto* sink=score::test::add_process(*doc,QStringLiteral("fa02fc21-80ab-41e7-a3c9-5d2fa34ecda7"),{});REQUIRE(sink);
     auto& documentModel=score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc);

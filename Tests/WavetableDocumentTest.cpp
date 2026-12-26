@@ -154,7 +154,7 @@ TEST_CASE("Wavetable native preset recall and undo publish one atomic complete s
       waveformControl(source, channelControl(3, Wave)).setWaveform(drawnWave());
       const auto desired = source.settings();
       int notifications{}; QObject::connect(&model, &ProcessModel::settingsChanged, &source, [&] { ++notifications; });
-      dispatcher.submit<Scenario::Command::LoadPreset>(model, source.savePreset()); CHECK(notifications == 1);
+      dispatcher.submit<Scenario::Command::LoadPreset>(model, source.savePreset(), doc->context()); CHECK(notifications == 1);
       CHECK(model.settings() == desired);
       doc->commandStack().undo(); CHECK(notifications == 2); CHECK(model.settings() == original);
       auto invalid = source.savePreset();
@@ -399,7 +399,7 @@ TEST_CASE("Wavetable sample edits preserve native undo through presets and docum
       const auto drawnPreset = source.savePreset();
       control(source, c).setValue(Emulation::Waveform::triangle());
       const auto changed = source.settings();
-      dispatcher.submit<Scenario::Command::LoadPreset>(model, source.savePreset());
+      dispatcher.submit<Scenario::Command::LoadPreset>(model, source.savePreset(), doc->context());
       CHECK(portValue(model.settings(), c) == portValue(changed, c));
       doc->commandStack().undo();
       checkDrawnWave(model, c);

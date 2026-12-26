@@ -161,7 +161,7 @@ TEST_CASE("PSG native preset commands recall chip architectures and undo all con
       control(source, Attack).setValue(0);
       control(source, Release).setValue(60);
       const auto recalled = source.settings();
-      dispatcher.submit<Scenario::Command::LoadPreset>(model, source.savePreset());
+      dispatcher.submit<Scenario::Command::LoadPreset>(model, source.savePreset(), doc->context());
       checkState(recalled);
       REQUIRE(stack.canUndo()); stack.undo(); checkState(original);
       REQUIRE(stack.canRedo()); stack.redo(); checkState(recalled);
